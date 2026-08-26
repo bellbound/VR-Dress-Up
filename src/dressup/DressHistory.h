@@ -56,10 +56,10 @@ struct DressSnapshot
     UndressState undressState = UndressState::Dressed;
     std::vector<std::string> preundressKeys;  // what a redress would put back
 
-    // The saved outfit the wheel's edits are being written into. Menu state rather than
-    // actor state, filled in by the menu; restored so an undo lands back in the same
-    // editing session the press was made in.
-    std::optional<std::uint32_t> editingSlot;
+    // The saved outfit the wheel's edits are being written into, by name. Menu state
+    // rather than actor state, filled in by the menu; restored so an undo lands back in the
+    // same editing session the press was made in.
+    std::optional<std::string> editingSlot;
 
     bool operator==(const DressSnapshot&) const = default;
 };
@@ -101,7 +101,7 @@ public:
     // Step back. `editingSlot` is the menu's current one, needed to tell a press that
     // changed nothing from one that did. Returns the snapshot that was put back so the
     // menu can follow it, or nullopt when nothing was undone.
-    std::optional<DressSnapshot> Undo(std::optional<std::uint32_t> editingSlot);
+    std::optional<DressSnapshot> Undo(std::optional<std::string> editingSlot);
     std::optional<DressSnapshot> Redo();
 
     void Clear();

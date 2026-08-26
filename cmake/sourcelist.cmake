@@ -12,6 +12,7 @@ set(sources ${sources}
     src/dressup/DeviceCompat.cpp
     src/dressup/PapyrusBridge.cpp
     src/dressup/FormKeyUtil.cpp
+    src/dressup/ItemExclusions.cpp
     src/dressup/KeywordCategoryManager.cpp
     src/api/ThreeDUIInterface001.cpp
     src/api/ThreeDUIActorMenu.cpp

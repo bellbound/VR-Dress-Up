@@ -53,6 +53,15 @@ struct SavedOutfit
     // same distinction WeaponLockManager draws. Only the saved outfit slots set it; for
     // "locked" the live answer is WeaponLockManager::IsEnforcing. Stored from v6.
     bool noWeapon = false;
+
+    // Keep this outfit out of the wheel's outfit row. A property of the *name*, not of the
+    // contents: copying one outfit over another leaves the destination's flag alone, or a
+    // SyncEdited from "locked" would drag the source's visibility along with the items.
+    //
+    // Only ever set by API callers (Interface002::CreateOutfit) that keep an outfit for
+    // their own use and do not want the player switching to it by hand. Outfits the player
+    // saved are visible, and so is anything loaded from a pre-v7 co-save. Stored from v7.
+    bool hiddenFromUI = false;
 };
 
 // Key for outfit storage: actor ref ID + outfit name
@@ -85,7 +94,9 @@ public:
     // v5: + actorFormKey per outfit, so the *actor* identity is load-order
     //     independent too. v4 records still load; they simply have no actorFormKey.
     // v6: + noWeapon per outfit. v5 records load with it unset.
-    static constexpr std::uint32_t kSerializationVersion = 6;
+    // v7: + hiddenFromUI per outfit. v6 records load with it unset, i.e. every outfit
+    //     already in a save stays visible in the row - which is what it was.
+    static constexpr std::uint32_t kSerializationVersion = 7;
     static constexpr std::uint32_t kMinReadableVersion = 4;
     static constexpr std::uint32_t kOutfitRecord = '5OLF';  // 5 + OutfitLock outFit
     static constexpr std::uint32_t kPlayerItemsRecord = '5OPI';  // 5 + OutfitLock Player Items
@@ -133,6 +144,24 @@ public:
     bool GetOutfitNoWeapon(RE::Actor* actor, const std::string& outfitName) const;
     void SetOutfitNoWeapon(RE::Actor* actor, const std::string& outfitName, bool noWeapon);
 
+    // Names this manager keeps for itself: "locked" is the look being defended and
+    // "default" is what the actor wore before anyone touched them. Neither is a saved
+    // outfit, neither appears in the row, and an API caller must not be able to create,
+    // overwrite or delete one by name.
+    static bool IsReservedOutfitName(const std::string& outfitName);
+
+    // Create an empty outfit under `outfitName`. Equips nothing and takes no snapshot -
+    // the caller fills it with SetOutfitFromFormIDs / SetOutfitFromFormKeys.
+    //
+    // False if the name is reserved, empty, or already taken: creating over an existing
+    // outfit would silently throw its contents away.
+    bool CreateOutfit(RE::Actor* actor, const std::string& outfitName, bool hiddenFromUI);
+
+    // Whether a stored outfit is kept out of the wheel's row. False when there is no such
+    // outfit.
+    bool GetOutfitHiddenFromUI(RE::Actor* actor, const std::string& outfitName) const;
+    void SetOutfitHiddenFromUI(RE::Actor* actor, const std::string& outfitName, bool hidden);
+
     // Lock an actor (creates "locked" outfit from current equipped armor).
     //
     // Snapshots what the actor has on right now, which is what every caller wants: they
@@ -151,6 +180,23 @@ public:
     // Unlock an actor: drop the "locked" outfit, hand their original one back and stop
     // defending them.
     bool Unlock(RE::Actor* actor);
+
+    // Stop defending the actor while leaving them dressed exactly as they are.
+    //
+    // Unlock's whole job is to give the NPC back to the game, and both halves of that
+    // change what they wear: the kept "default" goes back on, and restoring their original
+    // outfit record asks the engine to re-dress them. A caller that has just put an NPC
+    // into a look and wants it to *stay* wants neither.
+    //
+    // So this drops the lock, the SeverActions take-over and the weapon lock, and stops
+    // there. Two things are deliberately left in place:
+    //
+    //   - The stored "default". The actor's own look is the one piece of information that
+    //     cannot be recovered once it is gone, and a later Unlock is still owed it.
+    //   - The assigned outfit record. It is what holds the look through a cell reset now
+    //     that nothing of ours is watching, and blanking it would strip the NPC. The pool
+    //     slot stays taken until somebody calls Unlock, which is the full hand-back.
+    bool UnlockKeepingEquipment(RE::Actor* actor);
 
     // Check if an actor is locked
     bool IsLocked(RE::Actor* actor) const;
@@ -259,8 +305,17 @@ public:
 
     // Replace (or create) an outfit from FormKeys. Map only - equips nothing and
     // does not touch inventory. Returns the number of keys accepted.
+    //
+    // An outfit that already exists keeps its own noWeapon and hiddenFromUI: those belong
+    // to the name, and this call is about the contents.
     uint32_t SetOutfitFromFormKeys(RE::Actor* actor, const std::string& outfitName,
                                    const std::vector<std::string>& formKeys);
+
+    // The same, from runtime FormIDs - what a caller holding RE::TESObjectARMO* actually
+    // has. They are converted to FormKeys before storage, so what is persisted stays
+    // load-order independent either way. Returns the number accepted.
+    uint32_t SetOutfitFromFormIDs(RE::Actor* actor, const std::string& outfitName,
+                                  const std::vector<RE::FormID>& formIDs);
 
     // Re-register player-given items from FormKeys. Returns the number accepted.
     uint32_t MarkPlayerGivenFromFormKeys(RE::Actor* actor,

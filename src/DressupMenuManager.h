@@ -1108,7 +1108,7 @@ private:
         }
 
         spdlog::info("DressupMenuManager::SetOutfitRowVisible - {}{}", visible ? "open" : "closed",
-            (visible && m_editingSlot) ? fmt::format(", editing outfit {}", *m_editingSlot) : "");
+            (visible && m_editingSlot) ? fmt::format(", editing outfit '{}'", *m_editingSlot) : "");
 
         LayoutRows();
         UpdateEditingText();
@@ -1143,7 +1143,7 @@ private:
         RE::Actor* npc = GetCurrentTargetActor();
         m_outfitSlotList = slots->List(npc);
 
-        const std::optional<std::uint32_t> worn = HighlightedOutfit();
+        const std::optional<std::string> worn = HighlightedOutfit();
 
         // Delete - only a saved outfit that is on the NPC can be deleted from here, so the
         // button is only there when one is.
@@ -1242,7 +1242,7 @@ private:
         m_outfitRow->SetVisible(true);
 
         spdlog::debug("DressupMenuManager::RefreshOutfitRow - {} saved outfit(s), {} on",
-            m_outfitSlotList.size(), worn ? std::to_string(*worn) : "none");
+            m_outfitSlotList.size(), worn ? *worn : std::string{"none"});
     }
 
     // The number under a plate. Smaller and closer than the default label, so it stays
@@ -1259,7 +1259,7 @@ private:
     // Which saved outfit the row should light up. The slot being edited, while it still
     // matches the lock - so that of two identical snapshots the one the player picked stays
     // lit, not the older one the store happens to list first.
-    std::optional<std::uint32_t> HighlightedOutfit() const
+    std::optional<std::string> HighlightedOutfit() const
     {
         const auto worn = OutfitSlotManager::GetSingleton()->Worn(GetCurrentTargetActor());
         if (worn && m_editingSlot) return m_editingSlot;
@@ -1282,7 +1282,7 @@ private:
 
         const size_t count = (std::min)(m_outfitElements.size(), m_outfitSlotList.size());
         for (size_t i = 0; i < count; ++i) {
-            const bool isWorn = worn && m_outfitSlotList[i].id == *worn;
+            const bool isWorn = worn && m_outfitSlotList[i] == *worn;
 
             // Red means the same thing on both prompts: press again and something goes.
             Backdrop::ApplyOutfitPlate(m_outfitElements[i],
@@ -1293,20 +1293,22 @@ private:
         }
     }
 
-    // "Outfit N" for a slot id, by its position in the row.
-    std::wstring OutfitDisplayName(std::uint32_t id) const
+    // "Outfit N" for a saved outfit, by its position in the row. An outfit the row does
+    // not hold - one an API caller created hidden, worn through the API - has no number to
+    // give, so it is just "Outfit".
+    std::wstring OutfitDisplayName(const std::string& name) const
     {
         for (size_t i = 0; i < m_outfitSlotList.size(); ++i) {
-            if (m_outfitSlotList[i].id == id) {
+            if (m_outfitSlotList[i] == name) {
                 return L"Outfit " + std::to_wstring(i + 1);
             }
         }
         return L"Outfit";
     }
 
-    std::wstring DeleteTooltip(std::uint32_t id) const
+    std::wstring DeleteTooltip(const std::string& name) const
     {
-        return (m_outfitDeleteArmed ? L"Press again to delete " : L"Delete ") + OutfitDisplayName(id);
+        return (m_outfitDeleteArmed ? L"Press again to delete " : L"Delete ") + OutfitDisplayName(name);
     }
 
     // Is the NPC in a look that no saved outfit holds and nothing will bring back?
@@ -1329,7 +1331,7 @@ private:
         const std::wstring name = plate == kDefaultPlate
             ? L"NPC Default"
             : OutfitDisplayName(plate >= 0 && plate < static_cast<int>(m_outfitSlotList.size())
-                ? m_outfitSlotList[plate].id : 0);
+                ? m_outfitSlotList[plate] : std::string{});
 
         if (m_switchArmed == plate) {
             return L"Press again for " + name + L" - the look they have on is not saved";
@@ -1511,8 +1513,8 @@ private:
         // history anyway.
         m_editingSlot.reset();
         if (snap.editingSlot && m_outfitRowVisible && npc) {
-            for (const auto& slot : slots->List(npc)) {
-                if (slot.id == *snap.editingSlot) {
+            for (const auto& name : slots->List(npc)) {
+                if (name == *snap.editingSlot) {
                     m_editingSlot = snap.editingSlot;
                     break;
                 }
@@ -1611,10 +1613,10 @@ private:
 
         RE::Actor* npc = GetCurrentTargetActor();
         auto* slots = OutfitSlotManager::GetSingleton();
-        const std::uint32_t id = m_outfitSlotList[index].id;
+        const std::string name = m_outfitSlotList[index];
 
         // Already on: nothing to put on, and the click doubles as a cancel for the prompts.
-        if (HighlightedOutfit() == id) {
+        if (HighlightedOutfit() == name) {
             DisarmOutfitSwitch();
             RefreshOutfitHighlight();
             return;
@@ -1622,11 +1624,11 @@ private:
 
         if (ArmSwitchIfNeeded(index)) return;
 
-        spdlog::info("DressupMenuManager::OnOutfitSelected - Outfit {} (id {}) for '{}'",
-            index + 1, id, npc ? npc->GetName() : "?");
+        spdlog::info("DressupMenuManager::OnOutfitSelected - Outfit {} ('{}') for '{}'",
+            index + 1, name, npc ? npc->GetName() : "?");
         DressSnapshot before = CaptureDress(npc);
-        if (slots->Select(npc, id)) {
-            m_editingSlot = id;
+        if (slots->Select(npc, name)) {
+            m_editingSlot = name;
         }
         RecordDress(DressActionKind::Outfit, npc, 0, std::move(before));
         AfterOutfitChange();
@@ -1642,8 +1644,8 @@ private:
         // Not undoable, but not a boundary either: the edits before the save stay
         // undoable, and the saved outfit keeps the look it was given - an undo only moves
         // the body and the lock, and stops writing into the new slot.
-        const std::uint32_t id = OutfitSlotManager::GetSingleton()->SaveCurrent(npc);
-        m_editingSlot = id;
+        const std::string name = OutfitSlotManager::GetSingleton()->SaveCurrent(npc);
+        m_editingSlot = name;
         AfterOutfitChange();
 
         // Bring the new plate into view. Ahead of it sit Delete (present now, since the new
@@ -1651,7 +1653,7 @@ private:
         if (m_outfitRow) {
             const size_t offset = (m_outfitDeleteButton ? 1u : 0u) + 2u;
             for (size_t i = 0; i < m_outfitSlotList.size(); ++i) {
-                if (m_outfitSlotList[i].id == id) {
+                if (m_outfitSlotList[i] == name) {
                     m_outfitRow->ScrollToChild(static_cast<uint32_t>(i + offset));
                     break;
                 }
@@ -1679,7 +1681,7 @@ private:
         }
 
         RE::Actor* npc = GetCurrentTargetActor();
-        spdlog::info("DressupMenuManager::OnOutfitDeleteClicked - Deleting outfit id {} of '{}'",
+        spdlog::info("DressupMenuManager::OnOutfitDeleteClicked - Deleting outfit '{}' of '{}'",
             *worn, npc ? npc->GetName() : "?");
 
         m_outfitDeleteArmed = false;
@@ -2442,8 +2444,8 @@ private:
     // plate, kDefaultPlate for NPC Default, kNothingArmed for none. Only ever set while the
     // NPC is wearing something no saved outfit holds - see NeedsSwitchConfirmation.
     int m_switchArmed = kNothingArmed;
-    std::optional<std::uint32_t> m_editingSlot;
-    std::vector<OutfitSlotManager::Slot> m_outfitSlotList;
+    std::optional<std::string> m_editingSlot;
+    std::vector<std::string> m_outfitSlotList;
     std::vector<P3DUI::Element*> m_outfitElements;
     P3DUI::Element* m_outfitDefaultElement = nullptr;
     P3DUI::Element* m_outfitDeleteButton = nullptr;

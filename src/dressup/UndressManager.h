@@ -12,6 +12,7 @@
 #include "OutfitLockManager.h"
 #include "ItemEquipHelper.h"
 #include "DeviceCompat.h"
+#include "ItemExclusions.h"
 
 // State of undress for an NPC
 enum class UndressState : uint8_t
@@ -194,6 +195,10 @@ public:
             // so it is not outer armour, and its rendered half stays with it.
             if (DeviceCompat::IsDevice(armor)) continue;
 
+            // Named in an exclusions file - see ItemExclusions. An undress is the bluntest
+            // bulk operation there is, so it is the one that most needs to respect the list.
+            if (ItemExclusions::GetSingleton()->IsProtected(armor)) continue;
+
             // Hair is not clothing - see UndressHelper::IsWig. Wigs come off only when the
             // player picks one in the wheel.
             if (UndressHelper::IsWig(armor)) continue;
@@ -248,6 +253,11 @@ public:
             // The rendered half of a Devious Device comes off with its inventory half,
             // through DD, or not at all.
             if (DeviceCompat::IsRenderedDevice(armor)) continue;
+
+            // Named in an exclusions file - see ItemExclusions. "Full" means everything the
+            // wardrobe owns, and an excluded piece is exactly what the player has said it
+            // does not own.
+            if (ItemExclusions::GetSingleton()->IsProtected(armor)) continue;
 
             // Hair stays on even for a full undress - see UndressHelper::IsWig.
             if (UndressHelper::IsWig(armor)) continue;

@@ -2,6 +2,7 @@
 #include "OutfitFormBackend.h"
 #include "ItemEquipHelper.h"
 #include "DeviceCompat.h"
+#include "ItemExclusions.h"
 #include "PapyrusBridge.h"
 #include "SeverActionsCompat.h"
 #include "WeaponLockManager.h"
@@ -101,6 +102,17 @@ RE::BSEventNotifyControl OutfitLockManager::ProcessEvent(
     }
 
     if (!IsGallerySpawnedItem(actor, a_event->baseObject)) {
+        return RE::BSEventNotifyControl::kContinue;
+    }
+
+    // An excluded item is never ours to destroy, however it got here. Leaving the mark on
+    // would only bring it back to this branch on the next unequip, so drop it: the piece
+    // becomes ordinary inventory, which is what "do not touch this" has to mean.
+    if (ItemExclusions::GetSingleton()->IsProtected(a_event->baseObject)) {
+        UnmarkGalleryItem(actor, a_event->baseObject);
+        spdlog::info("OutfitLockManager::ProcessEvent - Keeping gallery-spawned item 0x{:08X} "
+            "on '{}': it is excluded from outfit enforcement",
+            a_event->baseObject, actor->GetName());
         return RE::BSEventNotifyControl::kContinue;
     }
 
@@ -627,6 +639,15 @@ void OutfitLockManager::UnequipArmorExcept(RE::Actor* actor,
 
         if (wanted) continue;
 
+        // Named in an exclusions file: the player has declared this piece off limits to
+        // everything we do in bulk, and an outfit swap is the bulk operation the setting
+        // exists for. It stays on and stays out of the diff.
+        if (ItemExclusions::GetSingleton()->IsProtected(armor)) {
+            spdlog::debug("OutfitLockManager::UnequipArmorExcept - '{}' (0x{:08X}) stays on: "
+                "excluded from outfit enforcement", armor->GetFullName(), armor->GetFormID());
+            continue;
+        }
+
         // Devices come off through DD, which removes the rendered half and unwinds the
         // effects with it. Pulling the inventory half out from under DD instead is what
         // made it re-equip the device a moment later.
@@ -738,7 +759,11 @@ bool OutfitLockManager::SaveOutfit(RE::Actor* actor, const std::string& outfitNa
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        m_outfits[key] = std::move(outfit);
+        // Overwriting a name, not replacing it: whether the row shows this outfit is a
+        // property of the name and survives a re-snapshot of its contents.
+        auto& slot = m_outfits[key];
+        outfit.hiddenFromUI = slot.hiddenFromUI;
+        slot = std::move(outfit);
         RefreshLockedCount();
     }
 
@@ -1123,11 +1148,22 @@ bool OutfitLockManager::CopyOutfit(RE::Actor* actor, const std::string& from, co
     if (source == m_outfits.end()) {
         return false;
     }
-    m_outfits[OutfitKey{actor->GetFormID(), to}] = source->second;
+
+    // Copied out by value before the insert below, which can rehash the map and leave
+    // `source` dangling - the destination is a name that need not exist yet.
+    SavedOutfit copy = source->second;
+
+    // The items and the empty-hands flag move; the visibility does not. SyncEdited copies
+    // "locked" into a saved outfit after every edit, and "locked" inherits its flag from
+    // whatever was adopted into it - so copying visibility here would let one hidden API
+    // outfit make every outfit the player edited afterwards disappear from the row.
+    auto& dest = m_outfits[OutfitKey{actor->GetFormID(), to}];
+    copy.hiddenFromUI = dest.hiddenFromUI;
+    dest = std::move(copy);
     RefreshLockedCount();
 
     spdlog::debug("OutfitLockManager::CopyOutfit - '{}' -> '{}' for '{}' ({} item(s), noWeapon={})",
-        from, to, actor->GetName(), source->second.items.size(), source->second.noWeapon);
+        from, to, actor->GetName(), dest.items.size(), dest.noWeapon);
     return true;
 }
 
@@ -1149,6 +1185,60 @@ void OutfitLockManager::SetOutfitNoWeapon(RE::Actor* actor, const std::string& o
     if (it != m_outfits.end()) {
         it->second.noWeapon = noWeapon;
     }
+}
+
+bool OutfitLockManager::IsReservedOutfitName(const std::string& outfitName)
+{
+    return outfitName == "locked" || outfitName == "default";
+}
+
+bool OutfitLockManager::GetOutfitHiddenFromUI(RE::Actor* actor, const std::string& outfitName) const
+{
+    if (!actor) return false;
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto it = m_outfits.find(OutfitKey{actor->GetFormID(), outfitName});
+    return it != m_outfits.end() && it->second.hiddenFromUI;
+}
+
+void OutfitLockManager::SetOutfitHiddenFromUI(RE::Actor* actor, const std::string& outfitName,
+    bool hidden)
+{
+    if (!actor) return;
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto it = m_outfits.find(OutfitKey{actor->GetFormID(), outfitName});
+    if (it != m_outfits.end()) {
+        it->second.hiddenFromUI = hidden;
+    }
+}
+
+bool OutfitLockManager::CreateOutfit(RE::Actor* actor, const std::string& outfitName,
+    bool hiddenFromUI)
+{
+    if (!actor || outfitName.empty() || IsReservedOutfitName(outfitName)) {
+        spdlog::warn("OutfitLockManager::CreateOutfit - Refusing name '{}'", outfitName);
+        return false;
+    }
+
+    SavedOutfit outfit;
+    outfit.actorFormKey = Persistence::FormKeyUtil::BuildFormKey(actor);
+    outfit.hiddenFromUI = hiddenFromUI;
+
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const OutfitKey key{actor->GetFormID(), outfitName};
+        if (m_outfits.find(key) != m_outfits.end()) {
+            spdlog::warn("OutfitLockManager::CreateOutfit - '{}' already has an outfit '{}'",
+                actor->GetName(), outfitName);
+            return false;
+        }
+        m_outfits[key] = std::move(outfit);
+    }
+
+    spdlog::info("OutfitLockManager::CreateOutfit - Created empty outfit '{}' for '{}' (hidden={})",
+        outfitName, actor->GetName(), hiddenFromUI);
+    return true;
 }
 
 bool OutfitLockManager::Lock(RE::Actor* actor)
@@ -1201,7 +1291,10 @@ bool OutfitLockManager::AdoptStoredOutfit(RE::Actor* actor, const std::string& s
                 sourceName, actor->GetName());
             return false;
         }
-        m_outfits[OutfitKey{actor->GetFormID(), "locked"}] = source->second;
+        // By value: the actor may have no "locked" entry yet, and inserting one can rehash
+        // the map out from under `source`.
+        SavedOutfit copy = source->second;
+        m_outfits[OutfitKey{actor->GetFormID(), "locked"}] = std::move(copy);
         RefreshLockedCount();
     }
 
@@ -1256,6 +1349,25 @@ bool OutfitLockManager::Unlock(RE::Actor* actor)
 
     // Unlocking hands the NPC back whole. Leaving the no-weapon lock running afterwards
     // would keep one half of our grip on an actor the player has explicitly let go.
+    WeaponLockManager::GetSingleton()->StopEnforcing(actor);
+
+    return DeleteOutfit(actor, "locked");
+}
+
+bool OutfitLockManager::UnlockKeepingEquipment(RE::Actor* actor)
+{
+    if (!actor) {
+        spdlog::error("OutfitLockManager::UnlockKeepingEquipment - No actor provided");
+        return false;
+    }
+
+    spdlog::info("OutfitLockManager::UnlockKeepingEquipment - Releasing '{}' (0x{:08X}) in place",
+        actor->GetName(), actor->GetFormID());
+
+    // No "default" restore and no OutfitFormBackend::Restore - both re-dress the actor, and
+    // this call exists precisely to leave what they wear alone. See the header for what
+    // stays behind and why.
+    SeverActionsCompat::Release(actor);
     WeaponLockManager::GetSingleton()->StopEnforcing(actor);
 
     return DeleteOutfit(actor, "locked");
@@ -1588,9 +1700,14 @@ void OutfitLockManager::OnGameSave(SKSE::SerializationInterface* a_intfc)
         const std::uint8_t noWeapon = outfit.noWeapon ? 1 : 0;
         a_intfc->WriteRecordData(&noWeapon, sizeof(noWeapon));
 
-        spdlog::debug("  - Saved outfit '{}' for actor 0x{:08X} ('{}') with {} items, noWeapon={}",
+        // v7: kept out of the outfit row or not
+        const std::uint8_t hiddenFromUI = outfit.hiddenFromUI ? 1 : 0;
+        a_intfc->WriteRecordData(&hiddenFromUI, sizeof(hiddenFromUI));
+
+        spdlog::debug("  - Saved outfit '{}' for actor 0x{:08X} ('{}') with {} items, noWeapon={}, hidden={}",
             key.outfitName, key.actorRefID,
-            actorFormKey.empty() ? "dynamic/unknown" : actorFormKey, itemCount, outfit.noWeapon);
+            actorFormKey.empty() ? "dynamic/unknown" : actorFormKey, itemCount, outfit.noWeapon,
+            outfit.hiddenFromUI);
     }
 
     // === Save Player Given Items ===
@@ -1641,8 +1758,10 @@ void OutfitLockManager::OnLoadRecord(SKSE::SerializationInterface* a_intfc,
     std::lock_guard<std::mutex> lock(mgr->m_mutex);
 
     if (type == kOutfitRecord) {
-            // v4 to v6 are all readable: each version only appends a field per outfit,
-            // so an older co-save loads fine and simply carries no actorFormKey / noWeapon.
+            // v4 to v7 are all readable: each version only appends a field per outfit,
+            // so an older co-save loads fine and simply carries no actorFormKey / noWeapon /
+            // hiddenFromUI. Nothing is dropped for being old - an outfit saved before any of
+            // these fields existed comes back with the defaults they were introduced with.
             if (version < kMinReadableVersion || version > kSerializationVersion) {
                 spdlog::warn("OutfitLockManager::OnLoadRecord - Incompatible outfit version {} (readable range {}..{}), skipping",
                     version, kMinReadableVersion, kSerializationVersion);
@@ -1704,6 +1823,12 @@ void OutfitLockManager::OnLoadRecord(SKSE::SerializationInterface* a_intfc,
                     std::uint8_t noWeapon = 0;
                     a_intfc->ReadRecordData(&noWeapon, sizeof(noWeapon));
                     outfit.noWeapon = noWeapon != 0;
+                }
+
+                if (version >= 7) {
+                    std::uint8_t hiddenFromUI = 0;
+                    a_intfc->ReadRecordData(&hiddenFromUI, sizeof(hiddenFromUI));
+                    outfit.hiddenFromUI = hiddenFromUI != 0;
                 }
 
                 // Prefer the FormKey over SKSE's ref-ID resolution. SKSE can only
@@ -2059,13 +2184,42 @@ std::uint32_t OutfitLockManager::SetOutfitFromFormKeys(RE::Actor* actor,
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        m_outfits[OutfitKey{actor->GetFormID(), outfitName}] = std::move(outfit);
+        // The contents are being replaced; the flags that belong to the name are not.
+        auto& slot = m_outfits[OutfitKey{actor->GetFormID(), outfitName}];
+        outfit.noWeapon = slot.noWeapon;
+        outfit.hiddenFromUI = slot.hiddenFromUI;
+        slot = std::move(outfit);
         RefreshLockedCount();
     }
 
     spdlog::info("SetOutfitFromFormKeys - '{}' for 0x{:08X}: {}/{} key(s) accepted",
         outfitName, actor->GetFormID(), accepted, formKeys.size());
     return accepted;
+}
+
+std::uint32_t OutfitLockManager::SetOutfitFromFormIDs(RE::Actor* actor,
+    const std::string& outfitName, const std::vector<RE::FormID>& formIDs)
+{
+    // Converted here rather than stored raw: a runtime FormID means nothing in the next
+    // session, and every other path into the store is already load-order independent.
+    std::vector<std::string> formKeys;
+    formKeys.reserve(formIDs.size());
+    for (const RE::FormID formID : formIDs) {
+        auto* form = RE::TESForm::LookupByID(formID);
+        if (!form) {
+            spdlog::warn("SetOutfitFromFormIDs - 0x{:08X} is not a form here, skipping", formID);
+            continue;
+        }
+        auto key = Persistence::FormKeyUtil::BuildFormKey(form);
+        if (key.empty()) {
+            spdlog::warn("SetOutfitFromFormIDs - '{}' has no source file (dynamic item?), skipping",
+                form->GetName());
+            continue;
+        }
+        formKeys.push_back(std::move(key));
+    }
+
+    return SetOutfitFromFormKeys(actor, outfitName, formKeys);
 }
 
 std::uint32_t OutfitLockManager::MarkPlayerGivenFromFormKeys(RE::Actor* actor,

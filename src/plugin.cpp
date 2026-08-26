@@ -9,6 +9,7 @@
 #include "dressup/OutfitFormBackend.h"
 #include "dressup/SeverActionsCompat.h"
 #include "dressup/DeviceCompat.h"
+#include "dressup/ItemExclusions.h"
 #include "dressup/UndressManager.h"
 #include "dressup/WeaponLockManager.h"
 #include "dressup/GalleryStateManager.h"
@@ -145,6 +146,10 @@ void MessageHandler(SKSE::MessagingInterface::Message* a_msg)
 		// Devious Devices: resolve its keywords so we can tell a device's two halves
 		// apart before anything asks us to equip or strip one
 		DeviceCompat::Initialize();
+
+		// Items the player has declared off limits to outfit enforcement. Read here
+		// because form keys and plugin names only mean anything once the load order is up.
+		ItemExclusions::GetSingleton()->Load();
 
 		// Note: ArmorModManager cache is built lazily on first gallery open
 		// to avoid blocking startup and potential timing issues with VR init

@@ -5,6 +5,7 @@
 #include "../log.h"
 #include "FormKeyUtil.h"
 #include "ItemEquipHelper.h"
+#include "ItemExclusions.h"
 #include "OutfitFormBackend.h"
 #include "OutfitLockManager.h"
 #include "WeaponLockManager.h"
@@ -205,6 +206,12 @@ bool DressHistory::Restore(RE::Actor* actor, const DressSnapshot& snap)
             if (!lockMgr->IsGallerySpawnedItem(actor, id)) continue;
             if (Contains(snap.wornKeys, KeyOf(id))) continue;
 
+            // An excluded piece is never destroyed - see the same check in the equip sink.
+            if (ItemExclusions::GetSingleton()->IsProtected(id)) {
+                lockMgr->UnmarkGalleryItem(actor, id);
+                continue;
+            }
+
             lockMgr->UnmarkGalleryItem(actor, id);
             const RE::FormID actorID = actor->GetFormID();
             SKSE::GetTaskInterface()->AddTask([actorID, id]() {
@@ -294,7 +301,7 @@ bool DressHistory::CanRedo() const
     return !m_redo.empty();
 }
 
-std::optional<DressSnapshot> DressHistory::Undo(std::optional<std::uint32_t> editingSlot)
+std::optional<DressSnapshot> DressHistory::Undo(std::optional<std::string> editingSlot)
 {
     while (true) {
         DressHistoryEntry entry;

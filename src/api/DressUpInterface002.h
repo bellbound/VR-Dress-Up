@@ -13,6 +13,12 @@
 // out of one savegame and put into another without either side knowing runtime
 // form IDs. That is what makes VR Dress Up outfits migratable at all.
 //
+// v002 is NOT frozen while its build number is below the one it ships with. Build 2
+// appends the named-outfit block at the end of the vtable, ahead of the reserved
+// slots; everything before it kept its position, so a consumer built against build 1
+// still calls the right methods. Check GetBuild() before using anything from a later
+// block.
+//
 // Thread Safety:
 //   All API calls must be made from the game's main thread.
 // =============================================================================
@@ -95,6 +101,70 @@ struct Interface002 {
     virtual bool LockActor(RE::Actor* actor) = 0;
     virtual bool UnlockActor(RE::Actor* actor) = 0;
     virtual bool IsActorLocked(RE::Actor* actor) = 0;
+
+    // === Named outfits (build 2) ===
+    //
+    // The store is per-actor and keyed by name. "locked" (the look being defended) and
+    // "default" (what the actor wore before anyone touched them) belong to the plugin;
+    // every call below refuses them, so a consumer cannot reach in and break the lock.
+    //
+    // Outfits made here sit next to the ones the player saves in the wheel, and appear in
+    // the wheel's outfit row unless they were created hidden.
+
+    // Create an empty outfit called `outfitName` for `actor`.
+    //
+    // `hiddenFromUI` keeps it out of the wheel's outfit row: the player can neither switch
+    // to it nor delete it, and edits they make in the wheel never write into it. Use it for
+    // outfits your mod drives itself; leave it false for a look you are offering the player.
+    //
+    // Equips nothing and snapshots nothing - fill it with SetOutfit. False if the name is
+    // empty, reserved, or already taken; creating over an existing outfit would throw its
+    // contents away without saying so.
+    virtual bool CreateOutfit(RE::Actor* actor, const char* outfitName, bool hiddenFromUI) = 0;
+
+    // Replace what an outfit holds with these armour forms, by runtime FormID. Creates the
+    // outfit (visible) if there is none by that name.
+    //
+    // Map only: equips nothing and does not touch the actor's inventory. ApplyOutfit tops
+    // the inventory up for you, so a freshly filled outfit is safe to apply straight away.
+    //
+    // The outfit keeps its own hiddenFromUI - that belongs to the name, not the contents.
+    // Returns the number of forms accepted; anything that is not armour here is skipped.
+    virtual uint32_t SetOutfit(RE::Actor* actor, const char* outfitName,
+                               const uint32_t* formIDs, uint32_t count) = 0;
+
+    // Put a stored outfit on `actor` and lock them to it - the same thing pressing its
+    // plate in the wheel does. Missing pieces are added to the inventory first, anything
+    // else worn comes off, and the look is defended from then on.
+    //
+    // This is what GetAppliedOutfitName reads back. False if there is no such outfit.
+    virtual bool ApplyOutfit(RE::Actor* actor, const char* outfitName) = 0;
+
+    // The outfit `actor` has on, or "" when they are in a look no stored outfit holds -
+    // including an unlocked actor, who is wearing whatever the game gave them.
+    //
+    // Read off the lock rather than remembered, so it stays right when the player changes
+    // the outfit in the wheel. Hidden outfits count. Borrowed; valid until the next call
+    // on this interface.
+    virtual const char* GetAppliedOutfitName(RE::Actor* actor) = 0;
+
+    // Delete a stored outfit. If it is the one the actor has on, they are moved into
+    // another saved outfit first, or handed back to the game if it was their last; either
+    // way its pieces stay in their inventory. False if there is no such outfit.
+    virtual bool DeleteOutfit(RE::Actor* actor, const char* outfitName) = 0;
+
+    // Stop defending the actor and leave them dressed exactly as they are.
+    //
+    // UnlockActor above hands the NPC back to the game, and both halves of that re-dress
+    // them: what they wore before your mod touched them goes back on, and their original
+    // outfit record is restored. This does neither - the lock, the weapon lock and the
+    // SeverActions take-over are dropped and nothing moves.
+    //
+    // Two things stay behind so the actor can still be handed back properly later: their
+    // remembered pre-mod look, and the outfit record holding the look on them through cell
+    // resets now that nothing of ours is watching. Call UnlockActor when you do want them
+    // fully released - it works on an actor already unlocked this way.
+    virtual bool UnlockActorKeepEquipment(RE::Actor* actor) = 0;
 
     // === Reserved ===
     virtual void _reserved1() {}

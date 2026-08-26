@@ -26,35 +26,52 @@ std::string OutfitSlotManager::NameOf(std::uint32_t id)
     return std::string(kSlotPrefix) + std::to_string(id);
 }
 
-std::vector<OutfitSlotManager::Slot> OutfitSlotManager::List(RE::Actor* actor) const
+std::optional<std::uint32_t> OutfitSlotManager::SlotNumber(const std::string& name)
 {
-    std::vector<Slot> slots;
-    if (!actor) return slots;
-
     const std::string_view prefix = kSlotPrefix;
-    for (const auto& name : OutfitLockManager::GetSingleton()->EnumerateOutfitNames(actor)) {
-        if (name.size() <= prefix.size() || name.compare(0, prefix.size(), prefix) != 0) {
-            continue;
-        }
-
-        std::uint32_t id = 0;
-        const char* first = name.data() + prefix.size();
-        const char* last = name.data() + name.size();
-        const auto parsed = std::from_chars(first, last, id);
-        if (parsed.ec != std::errc{} || parsed.ptr != last) {
-            spdlog::warn("OutfitSlotManager::List - Ignoring oddly named outfit '{}'", name);
-            continue;
-        }
-
-        slots.push_back({id, name});
+    if (name.size() <= prefix.size() || name.compare(0, prefix.size(), prefix) != 0) {
+        return std::nullopt;
     }
 
-    std::sort(slots.begin(), slots.end(),
-        [](const Slot& a, const Slot& b) { return a.id < b.id; });
-    return slots;
+    std::uint32_t id = 0;
+    const char* first = name.data() + prefix.size();
+    const char* last = name.data() + name.size();
+    const auto parsed = std::from_chars(first, last, id);
+    if (parsed.ec != std::errc{} || parsed.ptr != last) {
+        return std::nullopt;
+    }
+    return id;
 }
 
-std::optional<std::uint32_t> OutfitSlotManager::Worn(RE::Actor* actor) const
+std::vector<std::string> OutfitSlotManager::List(RE::Actor* actor, bool includeHidden) const
+{
+    std::vector<std::string> names;
+    if (!actor) return names;
+
+    auto* lockMgr = OutfitLockManager::GetSingleton();
+    for (auto& name : lockMgr->EnumerateOutfitNames(actor)) {
+        // "locked" and "default" are the manager's own; they are not looks the player saved
+        // and never had a plate.
+        if (OutfitLockManager::IsReservedOutfitName(name)) continue;
+        if (!includeHidden && lockMgr->GetOutfitHiddenFromUI(actor, name)) continue;
+        names.push_back(std::move(name));
+    }
+
+    // The store is a hash map, so an order has to be imposed or the row would shuffle
+    // between openings. The Save button's outfits keep their numbering and stay in front;
+    // anything the API named sorts after them, alphabetically, so a caller that adds one
+    // does not push the player's own row around.
+    std::sort(names.begin(), names.end(), [](const std::string& a, const std::string& b) {
+        const auto na = SlotNumber(a);
+        const auto nb = SlotNumber(b);
+        if (na && nb) return *na < *nb;
+        if (na.has_value() != nb.has_value()) return na.has_value();  // numbered ones first
+        return a < b;
+    });
+    return names;
+}
+
+std::optional<std::string> OutfitSlotManager::Worn(RE::Actor* actor, bool includeHidden) const
 {
     auto* lockMgr = OutfitLockManager::GetSingleton();
     if (!actor || !lockMgr->IsLocked(actor)) {
@@ -64,11 +81,11 @@ std::optional<std::uint32_t> OutfitSlotManager::Worn(RE::Actor* actor) const
     const auto locked = SortedKeys(actor, "locked");
     const bool handsEmpty = WeaponLockManager::GetSingleton()->IsEnforcing(actor);
 
-    // Two identical snapshots: the older one wins. Nothing distinguishes them anyway.
-    for (const auto& slot : List(actor)) {
-        if (lockMgr->GetOutfitNoWeapon(actor, slot.name) != handsEmpty) continue;
-        if (SortedKeys(actor, slot.name) == locked) {
-            return slot.id;
+    // Two identical snapshots: the first in row order wins. Nothing distinguishes them anyway.
+    for (const auto& name : List(actor, includeHidden)) {
+        if (lockMgr->GetOutfitNoWeapon(actor, name) != handsEmpty) continue;
+        if (SortedKeys(actor, name) == locked) {
+            return name;
         }
     }
     return std::nullopt;
@@ -94,18 +111,17 @@ bool OutfitSlotManager::SelectDefault(RE::Actor* actor)
     return OutfitLockManager::GetSingleton()->Unlock(actor);
 }
 
-bool OutfitSlotManager::Select(RE::Actor* actor, std::uint32_t id)
+bool OutfitSlotManager::Select(RE::Actor* actor, const std::string& name)
 {
     if (!actor) return false;
 
     auto* lockMgr = OutfitLockManager::GetSingleton();
-    const std::string name = NameOf(id);
-    if (!lockMgr->HasOutfit(actor, name)) {
-        spdlog::warn("OutfitSlotManager::Select - '{}' has no outfit {}", actor->GetName(), id);
+    if (OutfitLockManager::IsReservedOutfitName(name) || !lockMgr->HasOutfit(actor, name)) {
+        spdlog::warn("OutfitSlotManager::Select - '{}' has no outfit '{}'", actor->GetName(), name);
         return false;
     }
 
-    spdlog::info("OutfitSlotManager::Select - Putting outfit {} on '{}'", id, actor->GetName());
+    spdlog::info("OutfitSlotManager::Select - Putting outfit '{}' on '{}'", name, actor->GetName());
 
     UndressManager::GetSingleton()->ClearUndressState(actor);
 
@@ -117,13 +133,19 @@ bool OutfitSlotManager::Select(RE::Actor* actor, std::uint32_t id)
     return true;
 }
 
-std::uint32_t OutfitSlotManager::SaveCurrent(RE::Actor* actor)
+std::string OutfitSlotManager::SaveCurrent(RE::Actor* actor)
 {
+    if (!actor) return {};
+
     auto* lockMgr = OutfitLockManager::GetSingleton();
 
+    // Numbered past everything the Save button has ever made for this actor, hidden API
+    // outfits included - the number is only a name, and reusing one would overwrite.
     std::uint32_t id = 0;
-    for (const auto& slot : List(actor)) {
-        id = (std::max)(id, slot.id + 1);
+    for (const auto& existing : List(actor, /*includeHidden=*/true)) {
+        if (const auto number = SlotNumber(existing)) {
+            id = (std::max)(id, *number + 1);
+        }
     }
     const std::string name = NameOf(id);
 
@@ -137,38 +159,44 @@ std::uint32_t OutfitSlotManager::SaveCurrent(RE::Actor* actor)
     }
     lockMgr->SetOutfitNoWeapon(actor, name, HandsEmpty(actor));
 
-    spdlog::info("OutfitSlotManager::SaveCurrent - Saved '{}' as outfit {} ({} item(s), noWeapon={})",
-        actor->GetName(), id, lockMgr->GetOutfitItemFormKeys(actor, name).size(),
+    spdlog::info("OutfitSlotManager::SaveCurrent - Saved '{}' as outfit '{}' ({} item(s), noWeapon={})",
+        actor->GetName(), name, lockMgr->GetOutfitItemFormKeys(actor, name).size(),
         lockMgr->GetOutfitNoWeapon(actor, name));
 
     // On, and locked to it. For an already-locked NPC this moves nothing - the set is the
     // one they wear - but it is what makes the new outfit the one being edited.
-    Select(actor, id);
-    return id;
+    Select(actor, name);
+    return name;
 }
 
-bool OutfitSlotManager::Remove(RE::Actor* actor, std::uint32_t id)
+bool OutfitSlotManager::Remove(RE::Actor* actor, const std::string& name)
 {
-    if (!actor) return false;
+    if (!actor || OutfitLockManager::IsReservedOutfitName(name)) return false;
 
-    const std::string name = NameOf(id);
     auto* lockMgr = OutfitLockManager::GetSingleton();
     if (!lockMgr->HasOutfit(actor, name)) {
         return false;
     }
 
-    if (Worn(actor) == id) {
+    // Hidden ones included: an API caller can delete an outfit it hid, and if that outfit
+    // is the one on the actor they still have to be moved off it first.
+    const bool hidden = lockMgr->GetOutfitHiddenFromUI(actor, name);
+    if (Worn(actor, hidden) == name) {
         // Off the body first, and into another saved look if there is one - the one before
         // it in the row, else the one after. Only the last outfit hands them back to the
         // game. Either way the deleted outfit's pieces stay in the inventory.
-        const auto slots = List(actor);
-        std::optional<std::uint32_t> next;
-        for (size_t i = 0; i < slots.size(); ++i) {
-            if (slots[i].id != id) continue;
+        //
+        // A hidden outfit has no neighbours - it was never in the row - so deleting the one
+        // an API caller had put on hands the actor back to the game, the same answer as
+        // deleting the last outfit there is.
+        const auto row = hidden ? std::vector<std::string>{} : List(actor);
+        std::optional<std::string> next;
+        for (size_t i = 0; i < row.size(); ++i) {
+            if (row[i] != name) continue;
             if (i > 0) {
-                next = slots[i - 1].id;
-            } else if (i + 1 < slots.size()) {
-                next = slots[i + 1].id;
+                next = row[i - 1];
+            } else if (i + 1 < row.size()) {
+                next = row[i + 1];
             }
             break;
         }
@@ -180,16 +208,15 @@ bool OutfitSlotManager::Remove(RE::Actor* actor, std::uint32_t id)
         }
     }
 
-    spdlog::info("OutfitSlotManager::Remove - Deleting outfit {} of '{}'", id, actor->GetName());
+    spdlog::info("OutfitSlotManager::Remove - Deleting outfit '{}' of '{}'", name, actor->GetName());
     return lockMgr->DeleteOutfit(actor, name);
 }
 
-void OutfitSlotManager::SyncEdited(RE::Actor* actor, std::uint32_t id)
+void OutfitSlotManager::SyncEdited(RE::Actor* actor, const std::string& name)
 {
-    if (!actor) return;
+    if (!actor || OutfitLockManager::IsReservedOutfitName(name)) return;
 
     auto* lockMgr = OutfitLockManager::GetSingleton();
-    const std::string name = NameOf(id);
     if (!lockMgr->HasOutfit(actor, name)) {
         return;
     }
@@ -206,17 +233,17 @@ void OutfitSlotManager::SyncEdited(RE::Actor* actor, std::uint32_t id)
     // hands a frame later.
     lockMgr->SetOutfitNoWeapon(actor, name, WeaponLockManager::GetSingleton()->IsEnforcing(actor));
 
-    spdlog::debug("OutfitSlotManager::SyncEdited - Outfit {} of '{}' now holds {} item(s), noWeapon={}",
-        id, actor->GetName(), lockMgr->GetOutfitItemFormKeys(actor, name).size(),
+    spdlog::debug("OutfitSlotManager::SyncEdited - Outfit '{}' of '{}' now holds {} item(s), noWeapon={}",
+        name, actor->GetName(), lockMgr->GetOutfitItemFormKeys(actor, name).size(),
         lockMgr->GetOutfitNoWeapon(actor, name));
 }
 
-std::vector<RE::TESObjectARMO*> OutfitSlotManager::Pieces(RE::Actor* actor, std::uint32_t id) const
+std::vector<RE::TESObjectARMO*> OutfitSlotManager::Pieces(RE::Actor* actor, const std::string& name) const
 {
     std::vector<RE::TESObjectARMO*> pieces;
     if (!actor) return pieces;
 
-    for (const auto& key : OutfitLockManager::GetSingleton()->GetOutfitItemFormKeys(actor, NameOf(id))) {
+    for (const auto& key : OutfitLockManager::GetSingleton()->GetOutfitItemFormKeys(actor, name)) {
         auto* armor = RE::TESForm::LookupByID<RE::TESObjectARMO>(
             Persistence::FormKeyUtil::ResolveToRuntimeFormID(key));
         if (armor) pieces.push_back(armor);
@@ -259,15 +286,15 @@ RE::TESObjectARMO* OutfitSlotManager::PickPiece(const std::vector<RE::TESObjectA
     return nullptr;
 }
 
-RE::TESObjectARMO* OutfitSlotManager::Representative(RE::Actor* actor, std::uint32_t id) const
+RE::TESObjectARMO* OutfitSlotManager::Representative(RE::Actor* actor, const std::string& name) const
 {
-    return PickPiece(Pieces(actor, id), {});
+    return PickPiece(Pieces(actor, name), {});
 }
 
 std::vector<RE::TESObjectARMO*> OutfitSlotManager::Representatives(
-    RE::Actor* actor, const std::vector<Slot>& slots) const
+    RE::Actor* actor, const std::vector<std::string>& names) const
 {
-    std::vector<RE::TESObjectARMO*> result(slots.size(), nullptr);
+    std::vector<RE::TESObjectARMO*> result(names.size(), nullptr);
 
     // A plate shows one piece, and outfits built out of one wardrobe share pieces: three
     // looks that all keep the same cuirass and change what is under it came out as the
@@ -276,8 +303,8 @@ std::vector<RE::TESObjectARMO*> OutfitSlotManager::Representatives(
     // falls back to its own best piece when the outfit really has nothing of its own.
     std::unordered_set<std::string> taken;
 
-    for (size_t i = 0; i < slots.size(); ++i) {
-        const auto pieces = Pieces(actor, slots[i].id);
+    for (size_t i = 0; i < names.size(); ++i) {
+        const auto pieces = Pieces(actor, names[i]);
         if (pieces.empty()) continue;
 
         result[i] = PickPiece(pieces, taken);

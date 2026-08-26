@@ -18,6 +18,7 @@ set(headers ${headers}
     src/dressup/DressHistory.h
     src/dressup/GalleryStateManager.h
     src/dressup/ItemEquipHelper.h
+    src/dressup/ItemExclusions.h
     src/dressup/KeywordCategoryManager.h
     src/dressup/UndressManager.h
     src/dressup/OutfitLockManager.h

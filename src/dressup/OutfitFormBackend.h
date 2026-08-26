@@ -129,6 +129,11 @@ private:
     static void VerifyInventoryAfterDispatch(RE::FormID actorID,
         const std::vector<RE::FormID>& itemIDs);
 
+    // Re-equip the excluded pieces the engine's outfit change took off. Same timing, same
+    // thread; see the note on the definition for why this one is after the fact.
+    static void RestoreProtectedAfterDispatch(RE::FormID actorID,
+        const std::vector<RE::FormID>& itemIDs);
+
     std::vector<RE::BGSOutfit*> m_pool;
     RE::BGSOutfit*              m_blankOutfit = nullptr;
 

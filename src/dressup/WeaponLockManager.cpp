@@ -2,6 +2,7 @@
 
 #include "FormKeyUtil.h"
 #include "ItemEquipHelper.h"
+#include "ItemExclusions.h"
 #include "PapyrusBridge.h"
 
 #include <chrono>
@@ -349,6 +350,14 @@ void WeaponLockManager::RunCheck(RE::FormID actorID, std::uint64_t watch)
     }
 
     for (auto* weapon : weapons) {
+        // The exclusions list covers weapons too, and the empty-hands lock is the one thing
+        // that would otherwise strip a follower of the sword their own mod insists on.
+        if (ItemExclusions::GetSingleton()->IsProtected(weapon)) {
+            spdlog::debug("WeaponLockManager - Leaving '{}' on '{}' (0x{:08X}): excluded from "
+                "outfit enforcement", weapon->GetFullName(), actor->GetName(), actorID);
+            continue;
+        }
+
         ItemEquipHelper::UnequipItem(actor, weapon);
         spdlog::debug("WeaponLockManager - Took '{}' off '{}' (0x{:08X})",
             weapon->GetFullName(), actor->GetName(), actorID);

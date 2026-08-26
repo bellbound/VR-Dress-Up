@@ -12,12 +12,15 @@
 #include <Windows.h>
 
 #include "../dressup/OutfitLockManager.h"
+#include "../dressup/OutfitSlotManager.h"
 #include "../log.h"
 #include "DressUpInterface001.h"
 
 namespace DressUp {
 
-constexpr uint32_t BUILD_NUMBER_002 = 1;
+// 1: enumeration and FormKey injection.
+// 2: + the named-outfit block, appended at the end of the vtable.
+constexpr uint32_t BUILD_NUMBER_002 = 2;
 
 // Shared with the v001 implementation, so both interfaces agree on the toggle.
 bool IsMenuOpeningEnabledInternal();
@@ -57,6 +60,23 @@ private:
 StringListStorage g_outfitNames;
 StringListStorage g_outfitItems;
 StringListStorage g_playerItems;
+
+/// Backing store for the one borrowed string GetAppliedOutfitName hands back, on the same
+/// terms as StringListStorage: valid until the next call.
+class StringStorage {
+public:
+    const char* Set(const std::string& value) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_value = value;
+        return m_value.c_str();
+    }
+
+private:
+    std::mutex m_mutex;
+    std::string m_value;
+};
+
+StringStorage g_appliedOutfit;
 
 std::vector<std::string> ToVector(const char* const* items, uint32_t count) {
     std::vector<std::string> result;
@@ -144,6 +164,62 @@ public:
     }
     bool IsActorLocked(RE::Actor* actor) override {
         return actor && OutfitLockManager::GetSingleton()->IsLocked(actor);
+    }
+
+    // === Named outfits ===
+
+    bool CreateOutfit(RE::Actor* actor, const char* outfitName, bool hiddenFromUI) override {
+        if (!actor || !outfitName) {
+            return false;
+        }
+        return OutfitLockManager::GetSingleton()->CreateOutfit(actor, outfitName, hiddenFromUI);
+    }
+
+    uint32_t SetOutfit(RE::Actor* actor, const char* outfitName, const uint32_t* formIDs,
+                       uint32_t count) override {
+        if (!actor || !outfitName || OutfitLockManager::IsReservedOutfitName(outfitName)) {
+            return 0;
+        }
+
+        std::vector<RE::FormID> ids;
+        if (formIDs) {
+            ids.reserve(count);
+            for (uint32_t i = 0; i < count; ++i) {
+                ids.push_back(static_cast<RE::FormID>(formIDs[i]));
+            }
+        }
+        return OutfitLockManager::GetSingleton()->SetOutfitFromFormIDs(actor, outfitName, ids);
+    }
+
+    bool ApplyOutfit(RE::Actor* actor, const char* outfitName) override {
+        if (!actor || !outfitName || OutfitLockManager::IsReservedOutfitName(outfitName)) {
+            return false;
+        }
+        // Select, not ApplyOutfitNow: putting an outfit on means becoming the locked look,
+        // which is what makes it stick and what GetAppliedOutfitName reads back. It also
+        // tops the inventory up first, so a freshly SetOutfit'd outfit is not pruned away.
+        return OutfitSlotManager::GetSingleton()->Select(actor, outfitName);
+    }
+
+    const char* GetAppliedOutfitName(RE::Actor* actor) override {
+        if (!actor) {
+            return g_appliedOutfit.Set({});
+        }
+        const auto worn = OutfitSlotManager::GetSingleton()->Worn(actor, /*includeHidden=*/true);
+        return g_appliedOutfit.Set(worn ? *worn : std::string{});
+    }
+
+    bool DeleteOutfit(RE::Actor* actor, const char* outfitName) override {
+        if (!actor || !outfitName) {
+            return false;
+        }
+        // Through the slot manager, so an outfit that is on the actor takes them somewhere
+        // else first rather than leaving them locked to a look nothing holds.
+        return OutfitSlotManager::GetSingleton()->Remove(actor, outfitName);
+    }
+
+    bool UnlockActorKeepEquipment(RE::Actor* actor) override {
+        return actor && OutfitLockManager::GetSingleton()->UnlockKeepingEquipment(actor);
     }
 };
 

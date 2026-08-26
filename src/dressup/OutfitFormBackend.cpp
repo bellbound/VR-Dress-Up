@@ -3,6 +3,8 @@
 #include "SeverActionsCompat.h"
 #include "DeviceCompat.h"
 #include "FormKeyUtil.h"
+#include "ItemEquipHelper.h"
+#include "ItemExclusions.h"
 #include "../settings.h"
 
 #include <algorithm>
@@ -197,6 +199,18 @@ void OutfitFormBackend::DispatchSetOutfit(RE::Actor* actor, RE::BGSOutfit* outfi
     }
     const RE::FormID actorID = actor ? actor->GetFormID() : 0;
 
+    // The engine's own UnequipAll rides in behind SetOutfit, and it has never heard of the
+    // exclusions list. Note what the actor has on that the list protects, so it can go back
+    // on once the change has settled - see RestoreProtectedAfterDispatch.
+    std::vector<RE::FormID> protectedWorn;
+    if (actor && ItemExclusions::GetSingleton()->Any()) {
+        for (auto* armor : ItemEquipHelper::GetInventoryItems<RE::TESObjectARMO>(actor)) {
+            if (!armor || !ItemExclusions::GetSingleton()->IsProtected(armor)) continue;
+            if (!ItemEquipHelper::IsArmorEquippedOrPending(actor, armor)) continue;
+            protectedWorn.push_back(armor->GetFormID());
+        }
+    }
+
     m_applyUntilMs.store(NowMs() + kApplySettleMs, std::memory_order_relaxed);
     PapyrusBridge::CallActorSetOutfit(actor, outfit, false);
 
@@ -212,6 +226,53 @@ void OutfitFormBackend::DispatchSetOutfit(RE::Actor* actor, RE::BGSOutfit* outfi
             [actorID, guarded = std::move(guarded)]() {
                 VerifyInventoryAfterDispatch(actorID, guarded);
             });
+    }
+
+    if (!protectedWorn.empty() && actorID != 0) {
+        PapyrusBridge::RunAfterMs(static_cast<std::int32_t>(kApplySettleMs),
+            [actorID, protectedWorn = std::move(protectedWorn)]() {
+                RestoreProtectedAfterDispatch(actorID, protectedWorn);
+            });
+    }
+}
+
+// Put back the excluded pieces the engine's outfit change took off.
+//
+// Every other strip in this mod asks ItemExclusions first and skips what it names. This one
+// cannot: SetOutfit is the engine's, the UnequipAll behind it is not addressable, and by the
+// time we see the equip events the piece is already off. So the exclusion is honoured after
+// the fact instead - the item goes straight back on, inside the same settle window the
+// equip sink is already ignoring, so nothing reads the round trip as somebody undressing
+// the actor.
+void OutfitFormBackend::RestoreProtectedAfterDispatch(RE::FormID actorID,
+    const std::vector<RE::FormID>& itemIDs)
+{
+    auto* actor = RE::TESForm::LookupByID<RE::Actor>(actorID);
+    if (!actor) return;
+
+    for (const RE::FormID itemID : itemIDs) {
+        auto* armor = RE::TESForm::LookupByID<RE::TESObjectARMO>(itemID);
+        if (!armor) continue;
+
+        // Still on, or on its way back on already - the engine does re-dress from the new
+        // outfit, and a piece that is in it needs nothing from us.
+        if (ItemEquipHelper::IsArmorEquippedOrPending(actor, armor)) continue;
+
+        // Gone from the inventory entirely. VerifyInventoryAfterDispatch puts back what the
+        // outfit record named; anything else is not ours to conjure.
+        auto inventory = actor->GetInventory([armor](RE::TESBoundObject& obj) {
+            return obj.GetFormID() == armor->GetFormID();
+        });
+        if (inventory.empty()) {
+            spdlog::warn("OutfitFormBackend - excluded item '{}' (0x{:08X}) left '{}'s "
+                "inventory behind the outfit change; cannot put it back",
+                armor->GetFullName(), itemID, actor->GetName());
+            continue;
+        }
+
+        ItemEquipHelper::EquipArmor(actor, armor);
+        spdlog::info("OutfitFormBackend - put excluded item '{}' (0x{:08X}) back on '{}' after "
+            "the outfit change took it off", armor->GetFullName(), itemID, actor->GetName());
     }
 }
 
