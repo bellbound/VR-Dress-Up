@@ -144,10 +144,16 @@ public:
     bool GetOutfitNoWeapon(RE::Actor* actor, const std::string& outfitName) const;
     void SetOutfitNoWeapon(RE::Actor* actor, const std::string& outfitName, bool noWeapon);
 
-    // Names this manager keeps for itself: "locked" is the look being defended and
-    // "default" is what the actor wore before anyone touched them. Neither is a saved
-    // outfit, neither appears in the row, and an API caller must not be able to create,
-    // overwrite or delete one by name.
+    // Names the wardrobe keeps for itself: "locked" is the look being defended, "default"
+    // is what the actor wore before anyone touched them, "preundress" is what a Re-dress
+    // puts back (UndressManager) and "undo" is the scratch a history restore goes through
+    // (DressHistory). None is a saved outfit, none appears in the row, and an API caller
+    // must not be able to create, overwrite or delete one by name.
+    //
+    // The last two were missing here, and both are reachable state: an undress survives a
+    // save, so a player who undressed an NPC and reloaded found "preundress" sitting in
+    // their outfit row as a plate they could select, overwrite or delete - which is the
+    // look a Re-dress was going to put back.
     static bool IsReservedOutfitName(const std::string& outfitName);
 
     // Create an empty outfit under `outfitName`. Equips nothing and takes no snapshot -
@@ -229,18 +235,24 @@ public:
     void UnmarkGalleryItem(RE::Actor* actor, RE::FormID itemID);
 
     // Drop every gallery mark this actor is carrying, making the pieces ordinary
-    // inventory. Pass null to release every actor.
+    // inventory. Pass null to release every actor. `reason` goes in the log.
     //
     // The mark means "the player is trying this on; bin it when they take it off again",
-    // and that is only true for as long as the wheel they picked it from is open. It used
-    // to outlive the menu, and a piece the player had settled on hours earlier was still
-    // armed: Vendressa's Wayward Knight Set Top was marked at 20:27:00, kept through the
-    // close at 20:45:12, and then deleted out of her inventory at 20:53:44 by the undress
-    // button in a completely different menu session - with the redress that was meant to
-    // put it back already holding a reference to an item that no longer existed. Closing
-    // the wheel is the player saying they are done trying things on, so the marks go with
-    // it. See DressupMenuManager::CloseMenu.
-    void ReleaseGalleryItems(RE::Actor* actor);
+    // and that is only true for as long as the wheel keeps showing the gallery view they
+    // picked it from. It used to outlive the menu entirely, and a piece the player had
+    // settled on hours earlier was still armed: Vendressa's Wayward Knight Set Top was
+    // marked at 20:27:00, kept through the close at 20:45:12, and then deleted out of her
+    // inventory at 20:53:44 by the undress button in a completely different menu session -
+    // with the redress that was meant to put it back already holding a reference to an item
+    // that no longer existed.
+    //
+    // The other direction was wrong for longer. Closing the wheel was the only thing that
+    // released, so a try-on stayed disposable through an outfit save, through backing out
+    // of the category, through the whole rest of the session - and taking it off an hour
+    // of browsing later destroyed a piece the player had long since chosen, out of a saved
+    // outfit that still named it. Everything that moves the wheel off the gallery releases
+    // now; see DressupMenuManager::SettleGalleryTryOns for the list.
+    void ReleaseGalleryItems(RE::Actor* actor, const char* reason = "the wheel moved on");
 
     // === Default Outfit (Vanilla Restore) ===
     //
@@ -327,7 +339,25 @@ public:
     // ignores equip traffic while one is open, because the change is ours and the lock is
     // about to be re-saved to match it - see ScopedLockSuspension.
     void BeginUserEdit();
-    void EndUserEdit();
+    void EndUserEdit(RE::FormID actorID = 0);
+
+    // Is this actor's gear moving because the player is editing it?
+    //
+    // Not the same question as "is a bracket open", and asking it that way was wrong. The
+    // engine does not report an equip inside the call that caused it: an ordinary unequip
+    // comes back 17-30ms later, and a Devious Devices removal - a zadlibs.UnlockDevice
+    // dispatched into the Papyrus VM - the best part of a second. The bracket around the
+    // click has closed by then, so every one of those events read as somebody else moving
+    // the actor. Two things went wrong on the back of that, both in DressUpVR.log
+    // 2026-08-26: gallery try-ons survived being taken off in the menu ("Keeping
+    // gallery-spawned item 'Elegant Riding Attire' ... something else undressed them", 20ms
+    // after the click that displaced it), and the watcher below fought the player's own
+    // edits - a reapply queued at 20:58:19.083 and an OUTFIT TUG-OF-WAR warning 1.7s later
+    // on an NPC nobody but the menu had touched.
+    //
+    // So the bracket keeps echoing for a moment after it closes, for the one actor it was
+    // opened on. A closed bracket on a different actor is somebody else's doing as before.
+    bool IsUserEdit(RE::FormID actorID) const;
 
     // Add any item of a stored outfit that the actor does not already have.
     // Returns the number added.
@@ -456,7 +486,10 @@ private:
     // fight is over and lets us speed back up.
 
     // Something other than us changed a locked actor's armour. Schedules a reapply.
-    void NoteExternalOutfitChange(RE::Actor* actor, RE::FormID baseObject);
+    //
+    // `equipped` is the event's own direction. It is not acted on here - one event says
+    // nothing about where a burst is going - but it is what the window below is built from.
+    void NoteExternalOutfitChange(RE::Actor* actor, RE::FormID baseObject, bool equipped);
 
     // Put a reapply on the timer, at the coalescing delay or at the far side of the current
     // throttle interval, whichever is later. False if one was already on its way. Nothing
@@ -488,6 +521,60 @@ private:
     // undressed anyone.
     bool DiffersFromLockedOutfit(RE::Actor* actor) const;
 
+    // The locked outfit as runtime FormIDs, sorted and de-duplicated, filtered exactly the
+    // way DiffersFromLockedOutfit filters it: body parts and rendered devices are left out,
+    // because TNG and DD put those back regardless and counting them would make every actor
+    // look permanently diverged. Empty for an unlocked actor.
+    std::vector<RE::FormID> LockedOutfitFormIDs(RE::Actor* actor) const;
+
+    // === Letting an undress through (bAllowUndress) ===
+    //
+    // The lock above is deliberately blunt: anything that moves a locked NPC's armour gets
+    // the outfit put straight back. That is right for a mod quietly re-dressing an NPC and
+    // wrong for the mods the player *meant* to undress them - OStim, VR Sex Menu, a bath
+    // scene - which now spend the whole scene in a tug-of-war they cannot win.
+    //
+    // So a change is watched before it is answered. The reapply already coalesces a burst
+    // (one outfit swap is a dozen equip events); this stretches that window to
+    // iUndressWindowMs and reads the direction of what landed inside it. If the burst only
+    // ever took things off, and what is left is a subset of the locked outfit with nothing
+    // on the body slot, the undress is accepted rather than fought: the lock narrows to what
+    // they are actually wearing and the Undress/Redress button flips to Re-dress, with the
+    // look they lost stored as the thing to put back.
+    //
+    // The direction test is deliberately one-way. An equip of anything the locked outfit
+    // does not already hold ends it - an undress followed by another mod's own outfit going
+    // on is not an undress, it is a dress, and that is the case the lock exists for. What we
+    // will accept afterwards is that same mod putting the NPC's *own* clothes back at the end
+    // of the scene, which is the mirror of the rule above and is what returns them to Dressed.
+
+    // What one coalescing window has seen, for the direction test. Lives in ReapplyState and
+    // is cleared each time a window opens.
+    struct DressWindow
+    {
+        // Armour equipped during the window, as base object FormIDs. Capped: this is
+        // appended to on the game thread, once per equip event on a locked actor.
+        std::vector<RE::FormID> equips;
+
+        // More equips than the cap. Never an undress - a burst that big is some other mod
+        // dressing the NPC, and we have no idea what half of it was.
+        bool equipOverflow = false;
+    };
+
+    // How many equips one window keeps before it gives up and calls the burst a dress.
+    static constexpr std::size_t kDressWindowMaxEquips = 8;
+
+    void NoteWindowEquip(DressWindow& window, RE::FormID baseObject) const;
+
+    // Read the window and the actor's current gear, and either accept the change - narrowing
+    // the lock and moving the undress state to match - or leave it to the reapply. True when
+    // it was accepted and nothing should be put back.
+    bool TryAcceptExternalDressChange(RE::Actor* actor, const DressWindow& window);
+
+    // Take the pieces `stripped` (locked-outfit FormIDs no longer worn) out of the lock and
+    // hand the look they made to UndressManager as the thing a Re-dress puts back.
+    void AcceptExternalUndress(RE::Actor* actor, const std::vector<RE::FormID>& lockedBefore);
+
     struct ReapplyState
     {
         bool pending = false;                // a delayed reapply is already on its way
@@ -495,6 +582,7 @@ private:
         double pressure = 0.0;               // in reapplies; sets the interval, drains when idle
         std::int64_t reportedIntervalMs = 0; // slowest interval already written to the log
         bool lastAttemptWasted = false;      // the last attempt found nothing to put back
+        DressWindow window;                  // what the pending window has seen so far
     };
     std::unordered_map<RE::FormID, ReapplyState> m_reapply;
     mutable std::mutex m_reapplyMutex;
@@ -509,6 +597,19 @@ private:
 
     // Menu edits in flight. Their equips are ours, and the lock is re-saved when they end.
     std::atomic<int> m_userEditCount{0};
+
+    // The actor the last bracket was opened on, and when it closed, for IsUserEdit's echo.
+    // One pair rather than a map: the menu edits one actor at a time, and the equip sink
+    // has to answer this for every equip in the loaded area, so it must not take a lock.
+    std::atomic<RE::FormID> m_lastEditActor{0};
+    std::atomic<std::int64_t> m_lastEditEndMs{0};
+
+    // How long an equip event may lag the edit that caused it and still count as ours.
+    // Measured over a full session: 17-30ms for an engine unequip, 165-174ms when Devious
+    // Devices' Papyrus is in the middle. A second is generous against a loaded frame and
+    // still narrow enough that a scene undressing a locked NPC is not going to land inside
+    // it - and if one does, the worst that follows is one reapply skipped.
+    static constexpr std::int64_t kUserEditEchoMs = 1000;
 
     bool m_initialized = false;
     bool m_cellEventRegistered = false;
@@ -588,8 +689,10 @@ public:
         }
 
         // Ends last: the update above is what makes the new look the locked one, and the
-        // watcher must not see the scope's own equips before that has happened.
-        OutfitLockManager::GetSingleton()->EndUserEdit();
+        // watcher must not see the scope's own equips before that has happened. The actor
+        // goes with it so the equips still in flight are recognised as this scope's when
+        // the engine gets round to reporting them - see IsUserEdit.
+        OutfitLockManager::GetSingleton()->EndUserEdit(m_actor ? m_actor->GetFormID() : 0);
     }
 
     // Was the actor locked before we started?

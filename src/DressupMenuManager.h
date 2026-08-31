@@ -1050,9 +1050,32 @@ private:
             m_activeModCategory.empty() ? m_activeKeywordCategory : m_activeModCategory);
     }
 
+    // The pieces the NPC is still wearing off the gallery stop being try-ons.
+    //
+    // A gallery mark arms a piece for destruction the moment it comes off again, which is
+    // what makes clicking through a category cheap: everything you rejected goes with the
+    // click that rejected it, and nothing you rejected is left in the NPC's pack. That
+    // bargain only holds while the wheel is still showing the view the piece came from.
+    // Move the wheel to anything else - another gallery, another category, the player's
+    // own pack, a saved outfit, the closed menu - and what she has on is what the player
+    // chose, so the arming has to go before a later unequip reads as a rejection.
+    //
+    // Called for every one of those transitions rather than just the close, which is all
+    // it used to be. See OutfitLockManager::ReleaseGalleryItems.
+    void SettleGalleryTryOns(const char* reason)
+    {
+        // The NPC, never the player: GetTargetActor is the actor being dressed, and the
+        // marks are hers whichever pack the wheel is currently listing.
+        if (auto* target = InventoryManager::GetSingleton()->GetTargetActor()) {
+            OutfitLockManager::GetSingleton()->ReleaseGalleryItems(target, reason);
+        }
+    }
+
     // Callback: Toggle between player and NPC inventory source
     void OnToggleInventorySource()
     {
+        SettleGalleryTryOns("the wheel switched inventory");
+
         auto* invMgr = InventoryManager::GetSingleton();
         bool wasPlayer = invMgr->IsTargetPlayer();
 
@@ -1641,6 +1664,13 @@ private:
         RE::Actor* npc = GetCurrentTargetActor();
         if (!npc) return;
 
+        // Before the snapshot. Everything worn goes into the outfit by FormKey, so a piece
+        // still armed as a try-on would be destroyed by the next unequip and leave the
+        // outfit naming an item the NPC no longer owns - and ApplyOutfit prunes what she
+        // does not have, so the outfit would quietly lose it for good on the next wear.
+        // Saving is the player settling on this look; nothing in it is on trial any more.
+        SettleGalleryTryOns("the outfit was saved");
+
         // Not undoable, but not a boundary either: the edits before the save stay
         // undoable, and the saved outfit keeps the look it was given - an undo only moves
         // the body and the lock, and stops writing into the new slot.
@@ -1773,6 +1803,11 @@ private:
 
         spdlog::info("DressupMenuManager::SetGalleryMode - {} -> {}",
             static_cast<int>(m_galleryMode), static_cast<int>(mode));
+
+        // Leaving the gallery for the inventory wheel, or swapping one gallery for the
+        // other: either way the view these pieces were picked from is gone.
+        SettleGalleryTryOns(mode == GalleryMode::None ? "the gallery closed"
+                                                     : "the gallery changed");
 
         // Closing a gallery empties the row below without going through RefreshGalleryRow,
         // so the outgoing gallery's position has to be taken here while the row still holds
@@ -2135,6 +2170,13 @@ private:
         }
 
         const auto& category = m_keywordCategoryList[categoryIndex];
+
+        // Re-clicking the category you are already in changes nothing, so it settles
+        // nothing either.
+        if (m_activeKeywordCategory != category.name) {
+            SettleGalleryTryOns("the wheel moved to another category");
+        }
+
         m_activeModCategory.clear();
         m_activeKeywordCategory = category.name;
 
@@ -2155,6 +2197,11 @@ private:
         }
 
         const auto& category = m_categoryList[categoryIndex];
+
+        if (m_activeModCategory != category.modName) {
+            SettleGalleryTryOns("the wheel moved to another category");
+        }
+
         m_activeKeywordCategory.clear();
         m_activeModCategory = category.modName;
 
@@ -2237,9 +2284,7 @@ public:
         // the wheel is a piece they have settled on, and must never be deleted by a later
         // unequip - an undress, a scene, another mod, or a menu session hours afterwards.
         // Before Reset(), which is what clears the target actor.
-        if (auto* target = InventoryManager::GetSingleton()->GetTargetActor()) {
-            OutfitLockManager::GetSingleton()->ReleaseGalleryItems(target);
-        }
+        SettleGalleryTryOns("the menu closed");
 
         // Reset inventory manager state (clears target actor and tracking)
         InventoryManager::GetSingleton()->Reset();

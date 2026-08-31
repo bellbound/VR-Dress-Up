@@ -61,6 +61,10 @@ public:
         m_reapplyBurstAllowance = ReadClamped("Reapply", "iReapplyBurstAllowance", 5, 1, 100);
         m_reapplyMaxIntervalSec = ReadClamped("Reapply", "iReapplyMaxIntervalSec", 60, 5, 3600);
 
+        // [Undress] section
+        m_allowUndress = GetPrivateProfileIntA("Undress", "bAllowUndress", 1, m_iniPath.c_str()) != 0;
+        m_undressWindowMs = ReadClamped("Undress", "iUndressWindowMs", 1000, 250, 10000);
+
         spdlog::info("Settings: bEnableModGallery = {}", m_enableModGallery);
         spdlog::info("Settings: bEnableCategoryGallery = {}", m_enableCategoryGallery);
         spdlog::info("Settings: fMenuScale = {:.2f}", m_menuScale);
@@ -72,6 +76,8 @@ public:
         spdlog::info("Settings: iReapplySustainedIntervalSec = {}", m_reapplySustainedIntervalSec);
         spdlog::info("Settings: iReapplyBurstAllowance = {}", m_reapplyBurstAllowance);
         spdlog::info("Settings: iReapplyMaxIntervalSec = {}", m_reapplyMaxIntervalSec);
+        spdlog::info("Settings: bAllowUndress = {}", m_allowUndress);
+        spdlog::info("Settings: iUndressWindowMs = {}", m_undressWindowMs);
     }
 
     // Accessors
@@ -87,6 +93,9 @@ public:
     std::int32_t GetReapplySustainedIntervalSec() const { return m_reapplySustainedIntervalSec; }
     std::int32_t GetReapplyBurstAllowance() const { return m_reapplyBurstAllowance; }
     std::int32_t GetReapplyMaxIntervalSec() const { return m_reapplyMaxIntervalSec; }
+
+    bool IsAllowUndressEnabled() const { return m_allowUndress; }
+    std::int32_t GetUndressWindowMs() const { return m_undressWindowMs; }
 
 private:
     Settings() = default;
@@ -166,4 +175,8 @@ private:
     std::int32_t m_reapplySustainedIntervalSec = 10;  // Sustained rate we are willing to keep up
     std::int32_t m_reapplyBurstAllowance = 5;   // Reapplies allowed back-to-back before that rate matters
     std::int32_t m_reapplyMaxIntervalSec = 60;  // Slowest we ever reapply, once we conclude we are in a tug-of-war
+
+    // [Undress] - letting another mod take a locked NPC's clothes off
+    bool m_allowUndress = true;              // Accept an undress-only change instead of fighting it
+    std::int32_t m_undressWindowMs = 1000;   // How long to watch before deciding which way the change went
 };

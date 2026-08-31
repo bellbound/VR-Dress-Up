@@ -96,6 +96,7 @@ DressSnapshot DressHistory::Capture(RE::Actor* actor)
 
     auto* undressMgr = UndressManager::GetSingleton();
     snap.undressState = undressMgr->GetUndressState(actor);
+    snap.undressExternal = undressMgr->WasExternallyUndressed(actor);
     if (snap.undressState != UndressState::Dressed) {
         snap.preundressKeys = lockMgr->GetOutfitItemFormKeys(actor, UndressManager::kPreUndressOutfitName);
         Sort(snap.preundressKeys);
@@ -263,9 +264,10 @@ bool DressHistory::Restore(RE::Actor* actor, const DressSnapshot& snap)
         }
     }
 
-    UndressManager::GetSingleton()->RestoreState(actor, snap.undressState, snap.preundressKeys);
+    UndressManager::GetSingleton()->RestoreState(actor, snap.undressState, snap.undressExternal,
+        snap.preundressKeys);
 
-    lockMgr->EndUserEdit();
+    lockMgr->EndUserEdit(actor->GetFormID());
     return true;
 }
 

@@ -22,6 +22,20 @@ enum class UndressState : uint8_t
     FullyUndressed         // Everything removed
 };
 
+// One actor's undress, and who caused it.
+//
+// Who caused it decides what may undo it. An undress the player asked for in the wheel is
+// theirs, and the lock defends it against everything as it always did. One we accepted from
+// another mod (bAllowUndress) is that mod's, and the same mod putting the NPC's own clothes
+// back at the end of its scene is allowed to end it - see
+// OutfitLockManager::TryAcceptExternalDressChange. Without the distinction, anything that
+// re-dressed a fully undressed NPC would quietly cancel a button press the player made.
+struct UndressRecord
+{
+    UndressState state = UndressState::Dressed;
+    bool external = false;
+};
+
 // Helper namespace for armor classification
 namespace UndressHelper
 {
@@ -151,7 +165,12 @@ namespace UndressHelper
 class UndressManager
 {
 public:
-    static constexpr std::uint32_t kSerializationVersion = 1;
+    // v1: actor ref ID + state.
+    // v2: + whether we accepted the undress from another mod rather than the player asking
+    //     for it. v1 records still load; they read as the player's, which is what every
+    //     undress in a save written before this was.
+    static constexpr std::uint32_t kSerializationVersion = 2;
+    static constexpr std::uint32_t kMinReadableVersion = 1;
     static constexpr std::uint32_t kUndressRecord = '5UDS';  // 5 + UnDreSs state
 
     // Reserved outfit name for pre-undress storage
@@ -210,7 +229,7 @@ public:
         }
 
         // Update state
-        SetUndressState(actor, UndressState::PartiallyUndressed);
+        SetUndressState(actor, UndressState::PartiallyUndressed, false);
 
         // Lock will be re-applied when suspension goes out of scope (if was locked),
         // or we manually lock if this is a fresh undress. Not for the player: the lock is
@@ -282,7 +301,7 @@ public:
         }
 
         // Update state
-        SetUndressState(actor, UndressState::FullyUndressed);
+        SetUndressState(actor, UndressState::FullyUndressed, false);
 
         // Lock will be re-applied when suspension goes out of scope (if was locked),
         // or we manually lock if this is a fresh undress. Not for the player: the lock is
@@ -323,9 +342,57 @@ public:
         spdlog::info("UndressManager::Redress - '{}' is now dressed", actor->GetName());
     }
 
+    // Something other than the wheel took this actor's clothes off, and OutfitLockManager
+    // has decided to let it - see the bAllowUndress note in OutfitLockManager.h. The button
+    // becomes Re-dress from here.
+    //
+    // `hadOn` is the look the lock was defending a moment ago, which is what they had on
+    // before the undress and so what a Re-dress owes them. It is only taken when nothing is
+    // stored yet: if the player had already pressed Undress, the snapshot from that press is
+    // the *dressed* state, it is older, and it is the one to go back to. An external undress
+    // on top of a partial one must not overwrite it with the half-dressed look in between.
+    void NoteExternalUndress(RE::Actor* actor, const std::vector<std::string>& hadOn)
+    {
+        if (!actor) return;
+
+        auto* outfitMgr = OutfitLockManager::GetSingleton();
+
+        // Whoever put them into an undress state first still owns it. If the player pressed
+        // Undress and a scene then took the rest off, the state is still the player's: the
+        // scene's own redress at the end must not be allowed to cancel a button press they
+        // made, so the flag - and the lock's willingness to fight for it - stays as it was.
+        const bool alreadyUndressed = HasUndressState(actor);
+        const bool external = alreadyUndressed ? WasExternallyUndressed(actor) : true;
+
+        if (outfitMgr->HasOutfit(actor, kPreUndressOutfitName)) {
+            spdlog::info("UndressManager::NoteExternalUndress - '{}' already has a redress "
+                "target ({} piece(s)); keeping it, it is the dressed state",
+                actor->GetName(),
+                outfitMgr->GetOutfitItemFormKeys(actor, kPreUndressOutfitName).size());
+        } else if (hadOn.empty()) {
+            // Nothing to put back, so there is nothing a Re-dress could do. Leaving the state
+            // at Dressed keeps the button honest rather than offering a restore that would
+            // strip them further.
+            spdlog::info("UndressManager::NoteExternalUndress - '{}' had nothing recorded to "
+                "put back; leaving the button on Undress", actor->GetName());
+            return;
+        } else {
+            const std::uint32_t accepted =
+                outfitMgr->SetOutfitFromFormKeys(actor, kPreUndressOutfitName, hadOn);
+            spdlog::info("UndressManager::NoteExternalUndress - Stored {} of {} piece(s) as the "
+                "redress target for '{}'", accepted, hadOn.size(), actor->GetName());
+        }
+
+        // Always the full state, whatever is left on them. The one thing the player wants
+        // from the button now is the way back, and that is what FullyUndressed offers; a
+        // Re-dress puts the whole stored look on regardless of the odd piece still worn.
+        SetUndressState(actor, UndressState::FullyUndressed, external);
+    }
+
     // Put an undress state back as DressHistory recorded it: the state, and the outfit a
     // redress would return to. Dressed means none, and drops whatever is there.
-    void RestoreState(RE::Actor* actor, UndressState state, const std::vector<std::string>& preundressKeys)
+    void RestoreState(RE::Actor* actor, UndressState state, bool external,
+        const std::vector<std::string>& preundressKeys)
     {
         if (!actor) return;
 
@@ -335,7 +402,7 @@ public:
         }
 
         OutfitLockManager::GetSingleton()->SetOutfitFromFormKeys(actor, kPreUndressOutfitName, preundressKeys);
-        SetUndressState(actor, state);
+        SetUndressState(actor, state, external);
         spdlog::info("UndressManager::RestoreState - '{}' back to state {} ({} piece(s) to redress into)",
             actor->GetName(), static_cast<int>(state), preundressKeys.size());
     }
@@ -365,13 +432,27 @@ public:
         std::lock_guard<std::mutex> lock(m_mutex);
 
         auto it = m_undressStates.find(actor->GetFormID());
-        return (it != m_undressStates.end()) ? it->second : UndressState::Dressed;
+        return (it != m_undressStates.end()) ? it->second.state : UndressState::Dressed;
     }
 
     // Check if actor has any undress state
     bool HasUndressState(RE::Actor* actor) const
     {
         return GetUndressState(actor) != UndressState::Dressed;
+    }
+
+    // Did another mod take these clothes off, rather than the player pressing Undress?
+    // False for a dressed actor and for an undress the player asked for.
+    bool WasExternallyUndressed(RE::Actor* actor) const
+    {
+        if (!actor) return false;
+
+        std::lock_guard<std::mutex> lock(m_mutex);
+
+        auto it = m_undressStates.find(actor->GetFormID());
+        return it != m_undressStates.end() &&
+               it->second.state != UndressState::Dressed &&
+               it->second.external;
     }
 
     // === Serialization ===
@@ -393,11 +474,16 @@ public:
         a_intfc->WriteRecordData(&count, sizeof(count));
 
         // Write each entry
-        for (const auto& [actorID, state] : mgr->m_undressStates) {
+        for (const auto& [actorID, record] : mgr->m_undressStates) {
             a_intfc->WriteRecordData(&actorID, sizeof(actorID));
-            a_intfc->WriteRecordData(&state, sizeof(state));
+            a_intfc->WriteRecordData(&record.state, sizeof(record.state));
 
-            spdlog::trace("  - Saved state {} for actor 0x{:08X}", static_cast<int>(state), actorID);
+            // v2: who took the clothes off
+            const std::uint8_t external = record.external ? 1 : 0;
+            a_intfc->WriteRecordData(&external, sizeof(external));
+
+            spdlog::trace("  - Saved state {} (external={}) for actor 0x{:08X}",
+                static_cast<int>(record.state), record.external, actorID);
         }
 
         spdlog::info("UndressManager::OnGameSave - Done");
@@ -421,8 +507,10 @@ public:
         auto* mgr = GetSingleton();
         std::lock_guard<std::mutex> lock(mgr->m_mutex);
 
-        if (version != kSerializationVersion) {
-            spdlog::warn("UndressManager::OnLoadRecord - Version mismatch: {} vs {}", version, kSerializationVersion);
+        if (version < kMinReadableVersion || version > kSerializationVersion) {
+            spdlog::warn("UndressManager::OnLoadRecord - Version {} is outside the readable "
+                "range {}-{}; skipping the record",
+                version, kMinReadableVersion, kSerializationVersion);
             if (length > 0) {
                 std::vector<char> skipBuffer(length);
                 a_intfc->ReadRecordData(skipBuffer.data(), length);
@@ -442,11 +530,21 @@ public:
             a_intfc->ReadRecordData(&oldActorID, sizeof(oldActorID));
             a_intfc->ReadRecordData(&state, sizeof(state));
 
+            // v1 knew only the state, and everything it recorded was the player pressing the
+            // button - there was no other way into one.
+            bool external = false;
+            if (version >= 2) {
+                std::uint8_t externalByte = 0;
+                a_intfc->ReadRecordData(&externalByte, sizeof(externalByte));
+                external = externalByte != 0;
+            }
+
             // Resolve FormID for load order changes
             RE::FormID newActorID = 0;
             if (a_intfc->ResolveFormID(oldActorID, newActorID)) {
-                mgr->m_undressStates[newActorID] = state;
-                spdlog::trace("  - Loaded state {} for actor 0x{:08X}", static_cast<int>(state), newActorID);
+                mgr->m_undressStates[newActorID] = UndressRecord{state, external};
+                spdlog::trace("  - Loaded state {} (external={}) for actor 0x{:08X}",
+                    static_cast<int>(state), external, newActorID);
             } else {
                 spdlog::warn("  - Could not resolve actor 0x{:08X}", oldActorID);
             }
@@ -534,16 +632,16 @@ private:
     }
 
     // Set undress state for an actor
-    void SetUndressState(RE::Actor* actor, UndressState state)
+    void SetUndressState(RE::Actor* actor, UndressState state, bool external)
     {
         if (!actor) return;
 
         std::lock_guard<std::mutex> lock(m_mutex);
-        m_undressStates[actor->GetFormID()] = state;
+        m_undressStates[actor->GetFormID()] = UndressRecord{state, external};
     }
 
     // Per-actor undress state
-    std::unordered_map<RE::FormID, UndressState> m_undressStates;
+    std::unordered_map<RE::FormID, UndressRecord> m_undressStates;
 
     // Mutex for thread safety
     mutable std::mutex m_mutex;

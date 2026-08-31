@@ -54,6 +54,7 @@ struct DressSnapshot
     bool weaponLock = false;                  // WeaponLockManager keeping hands empty
 
     UndressState undressState = UndressState::Dressed;
+    bool undressExternal = false;             // another mod took the clothes off, not the player
     std::vector<std::string> preundressKeys;  // what a redress would put back
 
     // The saved outfit the wheel's edits are being written into, by name. Menu state

@@ -5,6 +5,7 @@
 #include "ItemExclusions.h"
 #include "PapyrusBridge.h"
 #include "SeverActionsCompat.h"
+#include "UndressManager.h"
 #include "WeaponLockManager.h"
 #include "../settings.h"
 
@@ -80,14 +81,15 @@ RE::BSEventNotifyControl OutfitLockManager::ProcessEvent(
     }
 
     // Someone else changed a locked NPC's gear: put it back. Ordered so that the usual
-    // case - no locked NPC in the save, or none of this is enabled - costs two atomic
-    // loads. Whether we are in a fight over this actor is decided further in, by the
+    // case - no locked NPC in the save, or none of this is enabled - costs one atomic
+    // load, and so that IsUserEdit, the only test here that can read the clock, is asked
+    // last. Whether we are in a fight over this actor is decided further in, by the
     // reapply throttle, which is the only thing that can act on the answer.
     if (m_lockedCount.load(std::memory_order_relaxed) > 0 &&
-        m_userEditCount.load(std::memory_order_relaxed) == 0 &&
         !actor->IsPlayerRef() &&
-        Settings::GetSingleton()->IsReapplyOnExternalChangeEnabled()) {
-        NoteExternalOutfitChange(actor, a_event->baseObject);
+        Settings::GetSingleton()->IsReapplyOnExternalChangeEnabled() &&
+        !IsUserEdit(actorID)) {
+        NoteExternalOutfitChange(actor, a_event->baseObject, a_event->equipped);
     }
 
     // Everything past here is gallery-item cleanup, which only ever applies to a
@@ -135,7 +137,7 @@ RE::BSEventNotifyControl OutfitLockManager::ProcessEvent(
     // knows about; anything else was gone for good, and the NPC came back dressed in the
     // stored set rather than in what she had on. So leave it in the inventory and leave
     // it marked: the next unequip the player actually asks for still cleans it up.
-    if (m_userEditCount.load(std::memory_order_relaxed) == 0 && IsLocked(actor)) {
+    if (!IsUserEdit(actorID) && IsLocked(actor)) {
         spdlog::info("OutfitLockManager::ProcessEvent - Keeping gallery-spawned item '{}' "
             "(0x{:08X}) on '{}': something else undressed them and the lock is about to put "
             "it back", baseObjectName, a_event->baseObject, actorName);
@@ -242,9 +244,29 @@ void OutfitLockManager::BeginUserEdit()
     m_userEditCount.fetch_add(1, std::memory_order_relaxed);
 }
 
-void OutfitLockManager::EndUserEdit()
+void OutfitLockManager::EndUserEdit(RE::FormID actorID)
 {
+    // Stamped before the count drops, so the echo is already in place for an event that
+    // arrives between the two.
+    if (actorID != 0) {
+        m_lastEditActor.store(actorID, std::memory_order_relaxed);
+        m_lastEditEndMs.store(NowMs(), std::memory_order_relaxed);
+    }
+
     m_userEditCount.fetch_sub(1, std::memory_order_relaxed);
+}
+
+bool OutfitLockManager::IsUserEdit(RE::FormID actorID) const
+{
+    if (m_userEditCount.load(std::memory_order_relaxed) != 0) return true;
+
+    // The actor comparison comes first so that an equip storm on somebody else - which is
+    // what this whole path is ordered around - costs two atomic loads and never reads the
+    // clock.
+    if (actorID == 0 || m_lastEditActor.load(std::memory_order_relaxed) != actorID) return false;
+
+    const auto ended = m_lastEditEndMs.load(std::memory_order_relaxed);
+    return ended != 0 && (NowMs() - ended) <= kUserEditEchoMs;
 }
 
 void OutfitLockManager::RefreshLockedCount()
@@ -256,7 +278,8 @@ void OutfitLockManager::RefreshLockedCount()
     m_lockedCount.store(locked, std::memory_order_relaxed);
 }
 
-void OutfitLockManager::NoteExternalOutfitChange(RE::Actor* actor, RE::FormID baseObject)
+void OutfitLockManager::NoteExternalOutfitChange(RE::Actor* actor, RE::FormID baseObject,
+    bool equipped)
 {
     // A locked outfit is armour only. Drawing a sword or burning through arrows is not a
     // change to the look we are defending, and reacting to it would make every fight a
@@ -287,6 +310,12 @@ void OutfitLockManager::NoteExternalOutfitChange(RE::Actor* actor, RE::FormID ba
         std::lock_guard<std::mutex> lock(m_reapplyMutex);
         const auto it = m_reapply.find(actorID);
         if (it != m_reapply.end() && it->second.pending) {
+            // Cheap enough to stay on this path: an equip is one push into a capped vector,
+            // an unequip is nothing at all. The window is what decides, at the far end of
+            // the delay, whether this burst was an undress we are willing to let through.
+            if (equipped) {
+                NoteWindowEquip(it->second.window, baseObject);
+            }
             return;
         }
     }
@@ -295,15 +324,54 @@ void OutfitLockManager::NoteExternalOutfitChange(RE::Actor* actor, RE::FormID ba
         return;
     }
 
-    ScheduleReapply(actorID, actor->GetName(), "had armour changed by something else");
+    if (!ScheduleReapply(actorID, actor->GetName(), "had armour changed by something else")) {
+        return;  // lost the race; whoever won has recorded this event's window instead
+    }
+
+    // The event that opened the window belongs in it. ScheduleReapply cleared the window
+    // when it set the pending flag, so this cannot land in the previous burst's evidence.
+    if (equipped) {
+        std::lock_guard<std::mutex> lock(m_reapplyMutex);
+        const auto it = m_reapply.find(actorID);
+        if (it != m_reapply.end()) {
+            NoteWindowEquip(it->second.window, baseObject);
+        }
+    }
+}
+
+void OutfitLockManager::NoteWindowEquip(DressWindow& window, RE::FormID baseObject) const
+{
+    if (window.equipOverflow) {
+        return;
+    }
+    if (std::find(window.equips.begin(), window.equips.end(), baseObject) != window.equips.end()) {
+        return;  // the same piece going on twice is still one piece
+    }
+    if (window.equips.size() >= kDressWindowMaxEquips) {
+        window.equipOverflow = true;
+        window.equips.clear();
+        window.equips.shrink_to_fit();
+        return;
+    }
+    window.equips.push_back(baseObject);
 }
 
 bool OutfitLockManager::ScheduleReapply(RE::FormID actorID, const char* actorName,
     const char* reason)
 {
+    const auto* settings = Settings::GetSingleton();
     const std::int64_t now = NowMs();
-    std::int64_t delayMs = Settings::GetSingleton()->GetReapplyDelayMs();
+    std::int64_t delayMs = settings->GetReapplyDelayMs();
     bool wasted = false;
+
+    // With undresses allowed the delay is also the window the direction test reads, so it
+    // has to be long enough for a whole strip to have landed inside it. Whichever of the two
+    // is longer wins: the coalescing delay is a floor on how fast we are willing to reapply,
+    // and the window is a floor on how long we look before deciding.
+    if (settings->IsAllowUndressEnabled()) {
+        const std::int64_t windowMs = settings->GetUndressWindowMs();
+        if (windowMs > delayMs) delayMs = windowMs;
+    }
 
     {
         std::lock_guard<std::mutex> lock(m_reapplyMutex);
@@ -312,6 +380,10 @@ bool OutfitLockManager::ScheduleReapply(RE::FormID actorID, const char* actorNam
             return false;  // lost the race against another event on this actor
         }
         wasted = state.lastAttemptWasted;
+
+        // A new window opens with no evidence in it. Anything left over belongs to the burst
+        // the last attempt already ruled on.
+        state.window = DressWindow{};
         // Not "too soon, drop it" but "too soon, so aim at the far side of the wait". The
         // throttle only ever defers an attempt; if it could refuse one outright we would be
         // back to a stand-down, and back to not knowing when the fight ended.
@@ -342,7 +414,10 @@ bool OutfitLockManager::ScheduleReapply(RE::FormID actorID, const char* actorNam
 void OutfitLockManager::RunPendingReapply(RE::FormID actorID)
 {
     // Clear the coalescing flag first, whatever happens below: leaving it set would mean
-    // this actor never schedules another reapply for the rest of the session.
+    // this actor never schedules another reapply for the rest of the session. The window
+    // closes with it - it is evidence about the burst that has just finished, and the next
+    // one starts empty.
+    DressWindow window;
     {
         std::lock_guard<std::mutex> lock(m_reapplyMutex);
         const auto it = m_reapply.find(actorID);
@@ -350,6 +425,8 @@ void OutfitLockManager::RunPendingReapply(RE::FormID actorID)
             return;  // reverted out from under us
         }
         it->second.pending = false;
+        window = std::move(it->second.window);
+        it->second.window = DressWindow{};
     }
 
     auto* actor = RE::TESForm::LookupByID<RE::Actor>(actorID);
@@ -367,14 +444,25 @@ void OutfitLockManager::RunPendingReapply(RE::FormID actorID)
 
     const bool diverged = DiffersFromLockedOutfit(actor);
 
+    // The burst may be one we have been told to let through - see the bAllowUndress note in
+    // the header. Asked before the attempt is charged, because an accepted change is not a
+    // fight: the lock has moved to agree with it and there is nothing left to trade.
+    const bool accepted = diverged &&
+        Settings::GetSingleton()->IsAllowUndressEnabled() &&
+        TryAcceptExternalDressChange(actor, window);
+
     // Charged either way, and before the early return below: finding the actor already
     // correct is not a free attempt, it is the observation the whole throttle is built to
     // make, and it is what lets us speed back up.
-    NoteReapplyAttempt(actorID, actor->GetName(), diverged);
+    NoteReapplyAttempt(actorID, actor->GetName(), diverged && !accepted);
 
     if (!diverged) {
         spdlog::trace("OutfitLockManager - '{}' is already wearing the locked outfit, nothing to reapply",
             actor->GetName());
+        return;
+    }
+
+    if (accepted) {
         return;
     }
 
@@ -385,22 +473,25 @@ void OutfitLockManager::RunPendingReapply(RE::FormID actorID)
     SeverActionsCompat::ResumeLockAfterMs(actor, SeverActionsCompat::kEquipSettleMs);
 }
 
-bool OutfitLockManager::DiffersFromLockedOutfit(RE::Actor* actor) const
+std::vector<RE::FormID> OutfitLockManager::LockedOutfitFormIDs(RE::Actor* actor) const
 {
+    std::vector<RE::FormID> want;
+    if (!actor) return want;
+
     SavedOutfit outfit;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         const auto it = m_outfits.find(OutfitKey{actor->GetFormID(), "locked"});
         if (it == m_outfits.end()) {
-            return false;
+            return want;
         }
         outfit = it->second;  // FormKey resolution below is not worth holding the lock for
     }
 
-    // Both sides skip body parts and rendered devices, the same way GetEquippedArmor and
-    // ApplyOutfit do: TNG owns the former and DD the latter, and both put their pieces back
-    // regardless, so counting them would make every actor look permanently diverged.
-    std::vector<RE::FormID> want;
+    // Body parts and rendered devices are left out, the same way GetEquippedArmor and
+    // ApplyOutfit leave them out: TNG owns the former and DD the latter, and both put their
+    // pieces back regardless, so counting them would make every actor look permanently
+    // diverged.
     want.reserve(outfit.items.size());
     for (const auto& item : outfit.items) {
         auto* armor = item.GetArmor();
@@ -410,14 +501,184 @@ bool OutfitLockManager::DiffersFromLockedOutfit(RE::Actor* actor) const
         want.push_back(armor->GetFormID());
     }
 
-    std::vector<RE::FormID> worn;
-    for (auto* armor : GetEquippedArmor(actor)) {
-        worn.push_back(armor->GetFormID());
+    // Sorted and de-duplicated so it can be set-compared with SnapshotWornArmor, which is
+    // kept the same way.
+    std::sort(want.begin(), want.end());
+    want.erase(std::unique(want.begin(), want.end()), want.end());
+    return want;
+}
+
+bool OutfitLockManager::DiffersFromLockedOutfit(RE::Actor* actor) const
+{
+    if (!actor || !IsLocked(actor)) {
+        return false;
+    }
+    return LockedOutfitFormIDs(actor) != SnapshotWornArmor(actor);
+}
+
+// =============================================================================
+// Letting an undress through (bAllowUndress)
+// =============================================================================
+
+namespace
+{
+    // Slot 32, the cuirass/robe slot. "Undressed" is decided on this one slot rather than on
+    // a count of missing pieces: a mod that takes a helmet off has not undressed anyone, and
+    // one that leaves the boots on has.
+    constexpr std::uint32_t kBodySlotMask = 1u << (32 - 30);
+
+    bool WearsBodySlot(const std::vector<RE::FormID>& worn)
+    {
+        for (const RE::FormID id : worn) {
+            auto* armor = RE::TESForm::LookupByID<RE::TESObjectARMO>(id);
+            if (!armor) continue;
+            if ((static_cast<std::uint32_t>(armor->GetSlotMask()) & kBodySlotMask) != 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
-    std::sort(want.begin(), want.end());
-    std::sort(worn.begin(), worn.end());
-    return want != worn;
+    // Is every id in `subset` also in `superset`? Both sorted.
+    bool IsSubsetOf(const std::vector<RE::FormID>& subset, const std::vector<RE::FormID>& superset)
+    {
+        return std::includes(superset.begin(), superset.end(), subset.begin(), subset.end());
+    }
+
+    std::string NameOfForm(RE::FormID id)
+    {
+        auto* form = RE::TESForm::LookupByID(id);
+        if (!form) return fmt::format("FormID:{:08X}", id);
+        const char* name = form->GetName();
+        return (name && name[0]) ? std::string(name) : fmt::format("FormID:{:08X}", id);
+    }
+}
+
+bool OutfitLockManager::TryAcceptExternalDressChange(RE::Actor* actor, const DressWindow& window)
+{
+    if (!actor || actor->IsPlayerRef()) {
+        return false;
+    }
+
+    const std::vector<RE::FormID> locked = LockedOutfitFormIDs(actor);
+    const std::vector<RE::FormID> worn = SnapshotWornArmor(actor);
+    const char* actorName = actor->GetName();
+
+    auto* undressMgr = UndressManager::GetSingleton();
+
+    // --- The way back: the mod that undressed them has put their own clothes on again ---
+    //
+    // Checked first, because after an accepted undress the lock holds the undressed set and
+    // a redress reads as "wearing things the lock does not hold" - which is the shape the
+    // test below refuses. What makes it a redress rather than somebody else's outfit is that
+    // every piece is one we were already holding for them: either still in the narrowed lock,
+    // or in the look a Re-dress was going to put back.
+    //
+    // Only for an undress we accepted from outside. An undress the player pressed the button
+    // for is theirs, and the lock defends it against everything, exactly as before - letting
+    // a scene's redress cancel it would mean another mod could undo a button press.
+    if (undressMgr->WasExternallyUndressed(actor)) {
+        std::vector<RE::FormID> theirs = locked;
+        for (const auto& formKey : GetOutfitItemFormKeys(actor, UndressManager::kPreUndressOutfitName)) {
+            const RE::FormID id = Persistence::FormKeyUtil::ResolveToRuntimeFormID(formKey);
+            if (id != 0) theirs.push_back(id);
+        }
+        std::sort(theirs.begin(), theirs.end());
+        theirs.erase(std::unique(theirs.begin(), theirs.end()), theirs.end());
+
+        if (!worn.empty() && WearsBodySlot(worn) && IsSubsetOf(worn, theirs)) {
+            spdlog::info("OutfitLockManager - '{}' (0x{:08X}) has been put back into their own "
+                "clothes by whatever undressed them ({} piece(s), body covered); taking the "
+                "redress rather than fighting it, and the button goes back to Undress",
+                actorName, actor->GetFormID(), worn.size());
+
+            SelfDrivenScope selfDriven(this, actor->GetFormID());
+            undressMgr->ClearUndressState(actor);
+            UpdateLockedOutfitFromEdit(actor, locked);
+            PromoteLockToOutfitForm(actor);
+            return true;
+        }
+    }
+
+    // --- The undress itself ---
+
+    if (window.equipOverflow) {
+        spdlog::debug("OutfitLockManager - '{}' saw more than {} equips in one window; that is "
+            "something dressing them, not an undress", actorName, kDressWindowMaxEquips);
+        return false;
+    }
+
+    // Something tried to put a piece on that the locked outfit does not hold. Even if it came
+    // straight back off inside the window, the burst was not an undress.
+    for (const RE::FormID id : window.equips) {
+        if (!std::binary_search(locked.begin(), locked.end(), id)) {
+            spdlog::info("OutfitLockManager - '{}' (0x{:08X}) had '{}' put on them during the "
+                "change; that is a dress, not an undress, so the locked outfit goes back",
+                actorName, actor->GetFormID(), NameOfForm(id));
+            return false;
+        }
+    }
+
+    // Nothing on them that the lock was not already holding. This is the same question asked
+    // of the end state rather than of the events, and it is the one that catches a piece that
+    // went on before the window opened.
+    if (!IsSubsetOf(worn, locked)) {
+        spdlog::info("OutfitLockManager - '{}' (0x{:08X}) is wearing {} piece(s) the locked "
+            "outfit does not hold; that is a dress, not an undress",
+            actorName, actor->GetFormID(), worn.size());
+        return false;
+    }
+
+    if (worn.size() >= locked.size()) {
+        return false;  // nothing actually came off; not our case
+    }
+
+    if (WearsBodySlot(worn)) {
+        spdlog::debug("OutfitLockManager - '{}' lost {} piece(s) but is still wearing something "
+            "on the body; putting the locked outfit back",
+            actorName, locked.size() - worn.size());
+        return false;
+    }
+
+    AcceptExternalUndress(actor, locked);
+    return true;
+}
+
+void OutfitLockManager::AcceptExternalUndress(RE::Actor* actor,
+    const std::vector<RE::FormID>& lockedBefore)
+{
+    const RE::FormID actorID = actor->GetFormID();
+
+    spdlog::info("OutfitLockManager - '{}' (0x{:08X}) was undressed by something else and "
+        "bAllowUndress is on: accepting it. The lock drops to the {} piece(s) still on them, "
+        "and the wheel's button becomes Re-dress.",
+        actor->GetName(), actorID, SnapshotWornArmor(actor).size());
+
+    // Our own doing from here: the outfit-form assignment below queues equip traffic, and the
+    // watcher must not read it as yet another external change.
+    SelfDrivenScope selfDriven(this, actorID);
+
+    // Remembered before the lock is narrowed - the locked outfit as it stood *is* what they
+    // had on before the undress, and it is the only copy of it there is. Taken from the
+    // filtered set rather than from the stored one, so a TNG body part or a device's rendered
+    // half does not end up in the look a Re-dress puts back: the same rule
+    // UndressManager::SavePreUndressOutfit follows for the wheel's own undress.
+    std::vector<std::string> hadOn;
+    hadOn.reserve(lockedBefore.size());
+    for (const RE::FormID id : lockedBefore) {
+        auto* form = RE::TESForm::LookupByID(id);
+        if (!form) continue;
+        std::string formKey = Persistence::FormKeyUtil::BuildFormKey(form);
+        if (!formKey.empty()) hadOn.push_back(std::move(formKey));
+    }
+    UndressManager::GetSingleton()->NoteExternalUndress(actor, hadOn);
+
+    // Take the stripped pieces out of the lock so we stop putting them back. Same call the
+    // wheel's own undress ends with: a delta rather than a snapshot, so anything the outfit
+    // holds that this change did not touch - a body part, a device's rendered half, a piece
+    // that no longer resolves - stays in it.
+    UpdateLockedOutfitFromEdit(actor, lockedBefore);
+    PromoteLockToOutfitForm(actor);
 }
 
 std::int64_t OutfitLockManager::ReapplyIntervalMs(double pressure) const
@@ -1189,7 +1450,8 @@ void OutfitLockManager::SetOutfitNoWeapon(RE::Actor* actor, const std::string& o
 
 bool OutfitLockManager::IsReservedOutfitName(const std::string& outfitName)
 {
-    return outfitName == "locked" || outfitName == "default";
+    return outfitName == "locked" || outfitName == "default" ||
+           outfitName == "preundress" || outfitName == "undo";
 }
 
 bool OutfitLockManager::GetOutfitHiddenFromUI(RE::Actor* actor, const std::string& outfitName) const
@@ -1557,7 +1819,7 @@ void OutfitLockManager::UnmarkGalleryItem(RE::Actor* actor, RE::FormID itemID)
     m_hasGalleryItems.store(!m_gallerySpawnedItems.empty(), std::memory_order_relaxed);
 }
 
-void OutfitLockManager::ReleaseGalleryItems(RE::Actor* actor)
+void OutfitLockManager::ReleaseGalleryItems(RE::Actor* actor, const char* reason)
 {
     std::size_t released = 0;
 
@@ -1588,8 +1850,8 @@ void OutfitLockManager::ReleaseGalleryItems(RE::Actor* actor)
     // off inside the session, which is exactly the case the mark is for. This only stops
     // *future* unequips from being read as try-on churn.
     spdlog::info("OutfitLockManager::ReleaseGalleryItems - {} gallery item(s) on '{}' are theirs "
-        "to keep now; nothing will be destroyed if they come off later",
-        released, actor ? actor->GetName() : "every actor");
+        "to keep now ({}); nothing will be destroyed if they come off later",
+        released, actor ? actor->GetName() : "every actor", reason);
 }
 
 void OutfitLockManager::RememberDefaultIfUnlocked(RE::Actor* actor)
