@@ -107,8 +107,8 @@ public:
         if (interfaceVersion > P3DUI::P3DUI_INTERFACE_VERSION) {
             spdlog::warn("DressupMenuManager::Initialize - 3DUI interface version {} is newer than expected version {}",
                 interfaceVersion, P3DUI::P3DUI_INTERFACE_VERSION);
-            RE::DebugNotification("[Dress Up VR] Incompatible 3DUI Version detected");
-            RE::DebugNotification("[Dress Up VR] Please update Dress Up VR to the latest version");
+            RE::SendHUDMessage::ShowHUDMessage("[Dress Up VR] Incompatible 3DUI Version detected");
+            RE::SendHUDMessage::ShowHUDMessage("[Dress Up VR] Please update Dress Up VR to the latest version");
         }
 
         // The wheel is painted from what the actor has on, and half of that arrives after
@@ -1797,7 +1797,7 @@ private:
     {
         // The keyword categories are read from disk the first time they are asked for.
         if (mode == GalleryMode::Keywords && !KeywordCategoryManager::GetSingleton()->LoadDefinitions()) {
-            RE::DebugNotification("Dress Up VR: no item categories installed");
+            RE::SendHUDMessage::ShowHUDMessage("Dress Up VR: no item categories installed");
             return;
         }
 

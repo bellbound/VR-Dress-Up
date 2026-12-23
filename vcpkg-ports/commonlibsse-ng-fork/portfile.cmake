@@ -1,0 +1,49 @@
+vcpkg_from_github(
+    OUT_SOURCE_PATH SOURCE_PATH
+    REPO alandtse/CommonLibVR
+    REF 3d81614617910e7f34b33d8750881811b5e36445
+    SHA512 446997425f2ddae13958106d58d7f37401cb8a6ad1bebbf78088a814790fa031482b8d03ce3972afc844dc85214b5e1b4ed622a60c5dda7b41637e3fe40eaee4
+    HEAD_REF ng
+)
+vcpkg_from_github(
+    OUT_SOURCE_PATH SOURCE_PATH2
+    REPO ValveSoftware/openvr
+    REF ebdea152f8aac77e9a6db29682b81d762159df7e
+    SHA512 4fb668d933ac5b73eb4e97eb29816176e500a4eaebe2480cd0411c95edfb713d58312036f15db50884a2ef5f4ca44859e108dec2b982af9163cefcfc02531f63
+    HEAD_REF master
+)
+
+file(GLOB OPENVR_FILES "${SOURCE_PATH2}/*")
+
+file(COPY ${OPENVR_FILES} DESTINATION "${SOURCE_PATH}/extern/openvr")
+
+vcpkg_configure_cmake(
+    SOURCE_PATH "${SOURCE_PATH}"
+    PREFER_NINJA
+    OPTIONS -DBUILD_TESTS=off -DSKSE_SUPPORT_XBYAK=on
+)
+
+vcpkg_install_cmake()
+vcpkg_cmake_config_fixup(PACKAGE_NAME CommonLibSSE CONFIG_PATH lib/cmake)
+vcpkg_copy_pdbs()
+
+file(INSTALL "${SOURCE_PATH2}/headers/openvr.h" DESTINATION ${CURRENT_PACKAGES_DIR}/include)
+file(GLOB CMAKE_CONFIGS "${CURRENT_PACKAGES_DIR}/share/CommonLibSSE/CommonLibSSE/*.cmake")
+file(INSTALL ${CMAKE_CONFIGS} DESTINATION "${CURRENT_PACKAGES_DIR}/share/CommonLibSSE")
+file(INSTALL "${SOURCE_PATH}/cmake/CommonLibSSE.cmake" DESTINATION "${CURRENT_PACKAGES_DIR}/share/CommonLibSSE")
+
+file(REMOVE_RECURSE "${CURRENT_PACKAGES_DIR}/debug/include")
+file(REMOVE_RECURSE "${CURRENT_PACKAGES_DIR}/share/CommonLibSSE/CommonLibSSE")
+
+# Upstream moved the licence out of the root and into licenses/ - a root LICENSE
+# here fails the install with CMake's misleading "File exists", which is what a
+# missing source reads as.
+if(EXISTS "${SOURCE_PATH}/LICENSE")
+    set(COMMONLIB_LICENSE "${SOURCE_PATH}/LICENSE")
+else()
+    set(COMMONLIB_LICENSE "${SOURCE_PATH}/licenses/LICENSE-MIT")
+endif()
+file(
+    INSTALL "${COMMONLIB_LICENSE}"
+    DESTINATION "${CURRENT_PACKAGES_DIR}/share/${PORT}"
+    RENAME copyright)

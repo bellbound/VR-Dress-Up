@@ -569,7 +569,7 @@ private:
         for (auto* armor : items) {
             if (!armor) continue;
 
-            SlotType slots = static_cast<SlotType>(armor->GetSlotMask());
+            SlotType slots = static_cast<SlotType>(armor->GetSlotMask().get());
             float rating = static_cast<float>(armor->armorRating);
             const char* name = armor->GetFullName();
 

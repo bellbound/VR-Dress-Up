@@ -532,7 +532,7 @@ namespace
         for (const RE::FormID id : worn) {
             auto* armor = RE::TESForm::LookupByID<RE::TESObjectARMO>(id);
             if (!armor) continue;
-            if ((static_cast<std::uint32_t>(armor->GetSlotMask()) & kBodySlotMask) != 0) {
+            if ((static_cast<std::uint32_t>(armor->GetSlotMask().get()) & kBodySlotMask) != 0) {
                 return true;
             }
         }
@@ -858,11 +858,11 @@ std::vector<RE::TESObjectARMO*> OutfitLockManager::GetEquippedArmor(RE::Actor* a
         // and Royal Boots and Sabatons, both slot 37: a queued equip that never landed
         // was being counted alongside the piece it had failed to replace. That set then
         // went into the locked outfit, and an outfit is not a list the engine can wear.
-        const auto slots = static_cast<std::uint32_t>(armor->GetSlotMask());
+        const auto slots = static_cast<std::uint32_t>(armor->GetSlotMask().get());
         if (slots != 0) {
             result.erase(std::remove_if(result.begin(), result.end(),
                 [armor, slots](RE::TESObjectARMO* worn) {
-                    if ((static_cast<std::uint32_t>(worn->GetSlotMask()) & slots) == 0) {
+                    if ((static_cast<std::uint32_t>(worn->GetSlotMask().get()) & slots) == 0) {
                         return false;
                     }
                     spdlog::debug("OutfitLockManager::GetEquippedArmor - dropping '{}' "

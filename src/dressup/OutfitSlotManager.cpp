@@ -273,7 +273,7 @@ RE::TESObjectARMO* OutfitSlotManager::PickPiece(const std::vector<RE::TESObjectA
 
     for (const Slot slot : kPreferred) {
         for (auto* armor : pieces) {
-            if ((static_cast<std::uint32_t>(armor->GetSlotMask()) &
+            if ((static_cast<std::uint32_t>(armor->GetSlotMask().get()) &
                  static_cast<std::uint32_t>(slot)) != 0 && usable(armor)) {
                 return armor;
             }

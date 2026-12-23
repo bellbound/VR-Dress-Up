@@ -48,7 +48,7 @@ namespace UndressHelper
         using Slot = RE::BGSBipedObjectForm::BipedObjectSlot;
         using SlotType = std::underlying_type_t<Slot>;
 
-        auto slots = armor->GetSlotMask();
+        auto slots = armor->GetSlotMask().get();
 
         // Check for body armor slots (30-39 primarily)
         // Slot 30 = Head, 31 = Hair, 32 = Body, 33 = Hands, 37 = Feet, 39 = Shield
@@ -111,7 +111,7 @@ namespace UndressHelper
             static_cast<SlotType>(Slot::kCalves) |     // 38
             static_cast<SlotType>(Slot::kShield);      // 39
 
-        const auto slots = static_cast<SlotType>(armor->GetSlotMask());
+        const auto slots = static_cast<SlotType>(armor->GetSlotMask().get());
         if ((slots & hairSlots) == 0) return false;
         if ((slots & garmentSlots) != 0) return false;
 

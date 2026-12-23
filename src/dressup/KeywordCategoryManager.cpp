@@ -541,7 +541,7 @@ void KeywordCategoryManager::MatchArmor(RE::TESObjectARMO* armor)
         }
     }
 
-    const auto slots = static_cast<std::uint32_t>(armor->GetSlotMask());
+    const auto slots = static_cast<std::uint32_t>(armor->GetSlotMask().get());
 
     for (size_t i = 0; i < m_defs.size(); ++i) {
         const auto& def = m_defs[i];

@@ -167,7 +167,7 @@ namespace ItemEquipHelper
         constexpr auto kBodyPartSlots = static_cast<std::uint32_t>(1u << (52 - 30));
 
         if (!armor) return false;
-        if ((static_cast<std::uint32_t>(armor->GetSlotMask()) & kBodyPartSlots) == 0) {
+        if ((static_cast<std::uint32_t>(armor->GetSlotMask().get()) & kBodyPartSlots) == 0) {
             return false;
         }
 
@@ -201,7 +201,7 @@ namespace ItemEquipHelper
         if (!changes || !changes->entryList) {
             // No inventory changes yet - nothing has been equipped or moved on this
             // actor, so the base outfit is all there is. Fall back to the slot query.
-            auto* wornArmor = actor->GetWornArmor(armor->GetSlotMask());
+            auto* wornArmor = actor->GetWornArmor(armor->GetSlotMask().get());
             return wornArmor && wornArmor->GetFormID() == armor->GetFormID();
         }
 
@@ -231,7 +231,7 @@ namespace ItemEquipHelper
     inline RE::TESObjectARMO* GetWornInSlot(RE::Actor* actor, RE::TESObjectARMO* armor)
     {
         if (!actor || !armor) return nullptr;
-        return actor->GetWornArmor(armor->GetSlotMask());
+        return actor->GetWornArmor(armor->GetSlotMask().get());
     }
 
     // Get currently equipped weapon in right hand
@@ -376,7 +376,7 @@ namespace ItemEquipHelper
         // Whatever this used to be, it is going back on.
         Pending::Forget(Pending::Unequips(), actor->GetFormID(), armor->GetFormID());
 
-        const auto slots = static_cast<std::uint32_t>(armor->GetSlotMask());
+        const auto slots = static_cast<std::uint32_t>(armor->GetSlotMask().get());
 
         auto& registry = Pending::Equips();
         std::lock_guard<std::mutex> lock(registry.mutex);
@@ -385,7 +385,7 @@ namespace ItemEquipHelper
         for (auto it = items.begin(); it != items.end();) {
             auto* other = RE::TESForm::LookupByID<RE::TESObjectARMO>(it->first);
             const bool overlaps = other &&
-                (static_cast<std::uint32_t>(other->GetSlotMask()) & slots) != 0;
+                (static_cast<std::uint32_t>(other->GetSlotMask().get()) & slots) != 0;
             it = (!other || overlaps) ? items.erase(it) : std::next(it);
         }
 

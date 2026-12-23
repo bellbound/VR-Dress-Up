@@ -11,7 +11,6 @@ set(headers ${headers}
     src/DressupMenuManager.h
     src/InventoryManager.h
     src/NpcUtils.h
-    src/SpellWheelInterface.h
     src/api/ThreeDUIInterface001.h
     src/dressup/ArmorModManager.h
     src/dressup/DressupTransaction.h
