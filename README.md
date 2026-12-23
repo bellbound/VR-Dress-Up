@@ -21,3 +21,7 @@ These are nice vanilla models to use as models for interactive elements
     - right: DLC01\Dungeons\Dwemer\Animated\DweSpecialForge01\AetheriumShard02.nif
     - down: DLC01\Dungeons\Dwemer\Animated\DweSpecialForge01\AetheriumShard03.nif
     - up: DLC01\Dungeons\Dwemer\Animated\DweSpecialForge01\AetheriumShard04.nif
+
+## License
+
+GPL-3.0-or-later, with the modding and linking exceptions in [EXCEPTIONS.md](EXCEPTIONS.md). Parts by others: [THIRD_PARTY.md](THIRD_PARTY.md).
