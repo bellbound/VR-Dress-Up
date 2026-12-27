@@ -615,6 +615,7 @@ private:
         // trip through the pause menu, one slot at a time.
         RE::Actor* undressActor = UndressTarget();
         auto* undressMgr = UndressManager::GetSingleton();
+        if (invMgr->IsTargetPlayer()) undressMgr->ForgetStalePlayerUndress();
         auto undressState = undressMgr->GetUndressState(undressActor);
         const std::wstring undressWho =
             invMgr->IsTargetPlayer() ? L" (You)" : L"";
@@ -1744,6 +1745,7 @@ private:
         }
 
         auto* undressMgr = UndressManager::GetSingleton();
+        if (targetActor->IsPlayerRef()) undressMgr->ForgetStalePlayerUndress();
         auto state = undressMgr->GetUndressState(targetActor);
 
         DressSnapshot before = CaptureDress(targetActor);

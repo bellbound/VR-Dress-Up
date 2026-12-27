@@ -424,6 +424,33 @@ public:
         OutfitLockManager::GetSingleton()->DeleteOutfit(actor, kPreUndressOutfitName);
     }
 
+    // The player changes clothes outside the wheel too. Once they wear outer armour the
+    // redress target does not hold, a Re-dress would strip it for the old look: forget it.
+    void ForgetStalePlayerUndress()
+    {
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        if (!player || !HasUndressState(player)) return;
+
+        const auto stored = OutfitLockManager::GetSingleton()->GetOutfitItemFormKeys(
+            player, kPreUndressOutfitName);
+
+        for (auto* armor : ItemEquipHelper::GetInventoryItems<RE::TESObjectARMO>(player)) {
+            // Only what an undress would have taken off says anything about it
+            if (!UndressHelper::IsOuterArmor(armor) || UndressHelper::IsWig(armor)) continue;
+            if (ItemEquipHelper::IsBodyPart(armor) || DeviceCompat::IsDevice(armor)) continue;
+            if (ItemExclusions::GetSingleton()->IsProtected(armor)) continue;
+            if (!ItemEquipHelper::IsArmorEquippedOrPending(player, armor)) continue;
+
+            const auto key = Persistence::FormKeyUtil::BuildFormKey(armor);
+            if (key.empty() || std::find(stored.begin(), stored.end(), key) != stored.end()) continue;
+
+            spdlog::info("UndressManager::ForgetStalePlayerUndress - Player now wears '{}'",
+                armor->GetFullName());
+            ClearUndressState(player);
+            return;
+        }
+    }
+
     // Query state
     UndressState GetUndressState(RE::Actor* actor) const
     {
