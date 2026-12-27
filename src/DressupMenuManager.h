@@ -1744,6 +1744,9 @@ private:
             return;
         }
 
+        // A try-on is destroyed when it comes off, and a Re-dress could not put it back.
+        SettleGalleryTryOns("undressing");
+
         auto* undressMgr = UndressManager::GetSingleton();
         if (targetActor->IsPlayerRef()) undressMgr->ForgetStalePlayerUndress();
         auto state = undressMgr->GetUndressState(targetActor);

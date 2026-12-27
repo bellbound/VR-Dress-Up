@@ -161,6 +161,9 @@ bool DressHistory::Restore(RE::Actor* actor, const DressSnapshot& snap)
             return;
         }
 
+        // The player may have sold or stored it since. Re-creating it would duplicate it.
+        if (isPlayer) return;
+
         actor->AddObjectToContainer(item, nullptr, 1, nullptr);
         if (!key.empty() && Contains(snap.galleryMarked, key)) {
             lockMgr->MarkItemAsGallerySpawned(actor, item->GetFormID());

@@ -525,9 +525,16 @@ namespace ItemEquipHelper
     {
         if (!actor || !item) return;
         auto* equipManager = RE::ActorEquipManager::GetSingleton();
-        if (equipManager) {
-            equipManager->UnequipObject(actor, item, nullptr, 1, nullptr, false, true);
+        if (!equipManager) return;
+
+        // An equip still in the engine's queue would land after an immediate unequip and
+        // put the piece back on, so the unequip queues behind it.
+        bool queue = false;
+        if (auto* armor = item->As<RE::TESObjectARMO>()) {
+            queue = IsPendingEquip(actor, armor) && !IsArmorEquipped(actor, armor);
+            ClearPendingEquip(actor, armor);
         }
+        equipManager->UnequipObject(actor, item, nullptr, 1, nullptr, queue, true);
     }
 
     // Put a piece of armour on, using whatever mechanism owns it.
@@ -570,9 +577,9 @@ namespace ItemEquipHelper
             return false;
         }
 
-        ClearPendingEquip(actor, armor);
-
         if (DeviceCompat::IsInventoryDevice(armor)) {
+            ClearPendingEquip(actor, armor);
+
             // DD's removal runs in Papyrus and clears the worn flag long after this
             // returns, so the intent is recorded for anything snapshotting in between.
             if (!DeviceCompat::Unequip(actor, armor)) return false;

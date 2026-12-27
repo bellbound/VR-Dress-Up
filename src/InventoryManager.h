@@ -382,15 +382,15 @@ public:
         // and handing one back is the whole way it is called off.
         WeaponLockManager::GetSingleton()->NoteMenuWeaponChange(m_targetActor, nowHolding);
 
-        // Clear undress state when gear is manually changed
-        bool undressStateCleared = ClearUndressStateOnGearChange();
+        // The undress state stays: a weapon is not clothing, and clearing it would lose the
+        // clothes a Re-dress owes them.
 
         // Lock will be re-applied when suspension goes out of scope if was already locked,
         // otherwise explicitly lock since this is a new change
         if (!suspension.WasLocked()) {
             AutoLockNpc();
         }
-        return undressStateCleared;
+        return false;
     }
 
     // === Hand-overs, for DressHistory ===
@@ -658,6 +658,9 @@ private:
                 return;
             }
         } else {
+            // Forgotten first: a piece still counted as going on would stay in the lock, and
+            // the next reapply would conjure a second copy of what the player got back.
+            ItemEquipHelper::ClearPendingEquip(m_targetActor, armor);
             ItemEquipHelper::UnequipItem(m_targetActor, item);
         }
 

@@ -886,12 +886,6 @@ void OutfitLockManager::UnequipArmorExcept(RE::Actor* actor,
 {
     if (!actor) return;
 
-    auto* equipManager = RE::ActorEquipManager::GetSingleton();
-    if (!equipManager) {
-        spdlog::error("OutfitLockManager::UnequipArmorExcept - No ActorEquipManager");
-        return;
-    }
-
     for (auto* armor : GetEquippedArmor(actor)) {
         const bool wanted = std::find_if(keep.begin(), keep.end(),
             [armor](RE::TESObjectARMO* target) {
@@ -922,7 +916,7 @@ void OutfitLockManager::UnequipArmorExcept(RE::Actor* actor,
             continue;
         }
 
-        equipManager->UnequipObject(actor, armor, nullptr, 1, nullptr, false, true);
+        ItemEquipHelper::UnequipItem(actor, armor);
         spdlog::trace("OutfitLockManager::UnequipArmorExcept - Unequipped '{}'", armor->GetFullName());
     }
 }

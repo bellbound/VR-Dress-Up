@@ -51,14 +51,14 @@ namespace UndressHelper
         auto slots = armor->GetSlotMask().get();
 
         // Check for body armor slots (30-39 primarily)
-        // Slot 30 = Head, 31 = Hair, 32 = Body, 33 = Hands, 37 = Feet, 39 = Shield
         constexpr SlotType outerSlots =
             static_cast<SlotType>(Slot::kHead) |      // 30 - Helmets
             static_cast<SlotType>(Slot::kHair) |      // 31 - Hair/Wigs that are armor
             static_cast<SlotType>(Slot::kBody) |      // 32 - Cuirass/Robes
             static_cast<SlotType>(Slot::kHands) |     // 33 - Gauntlets
             static_cast<SlotType>(Slot::kForearms) |  // 34 - Bracers
-            static_cast<SlotType>(Slot::kCalves) |    // 37 - Greaves/Boots
+            static_cast<SlotType>(Slot::kFeet) |      // 37 - Boots
+            static_cast<SlotType>(Slot::kCalves) |    // 38 - Greaves
             static_cast<SlotType>(Slot::kShield) |    // 39 - Shields
             static_cast<SlotType>(Slot::kTail);       // 40 - Tails/Cloaks
 
@@ -189,12 +189,6 @@ public:
     {
         if (!actor) return;
 
-        auto* equipManager = RE::ActorEquipManager::GetSingleton();
-        if (!equipManager) {
-            spdlog::error("UndressManager::UndressPartial - No ActorEquipManager");
-            return;
-        }
-
         spdlog::info("UndressManager::UndressPartial - Partially undressing '{}'", actor->GetName());
 
         // Save original outfit first (only if not already saved)
@@ -223,7 +217,7 @@ public:
             if (UndressHelper::IsWig(armor)) continue;
 
             if (UndressHelper::IsOuterArmor(armor) && ItemEquipHelper::IsArmorEquippedOrPending(actor, armor)) {
-                equipManager->UnequipObject(actor, armor, nullptr, 1, nullptr, false, true);
+                ItemEquipHelper::UnequipItem(actor, armor);
                 spdlog::trace("  - Unequipped outer armor: '{}'", armor->GetFullName());
             }
         }
@@ -246,12 +240,6 @@ public:
     void UndressFull(RE::Actor* actor)
     {
         if (!actor) return;
-
-        auto* equipManager = RE::ActorEquipManager::GetSingleton();
-        if (!equipManager) {
-            spdlog::error("UndressManager::UndressFull - No ActorEquipManager");
-            return;
-        }
 
         spdlog::info("UndressManager::UndressFull - Fully undressing '{}'", actor->GetName());
 
@@ -296,7 +284,7 @@ public:
                 continue;
             }
 
-            equipManager->UnequipObject(actor, armor, nullptr, 1, nullptr, false, true);
+            ItemEquipHelper::UnequipItem(actor, armor);
             spdlog::trace("  - Unequipped: '{}'", armor->GetFullName());
         }
 
