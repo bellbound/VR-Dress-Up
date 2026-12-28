@@ -13,6 +13,8 @@
 #include <chrono>
 #include <cmath>
 #include <iterator>
+#include <mutex>
+#include <set>
 #include <spdlog/spdlog.h>
 
 namespace
@@ -21,6 +23,57 @@ namespace
     {
         return std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
+    // Clothes changed while a cell loads or time is stopped can stay off the visible body
+    // for good: worn, but only a head to be seen. Then the body is built anew.
+    constexpr std::int32_t kBodyLookMs = 1500;
+    constexpr int kBodyLooks = 4;
+
+    std::mutex g_bodyLooksMutex;
+    std::set<RE::FormID> g_bodyLooks;
+
+    // True: look again later
+    bool RebuildMissingBody(RE::Actor* actor, int looksLeft)
+    {
+        if (!actor->Is3DLoaded()) return looksLeft > 0;
+        const auto& biped = actor->GetBiped(false);
+        if (!biped || biped->objects[RE::BIPED_OBJECTS::kBody].partClone) return false;  // bare skin counts too
+        if (actor->IsOnMount()) return false;  // a rebuild throws riders off their place
+        if (looksLeft <= 0) {
+            spdlog::warn("OutfitLockManager - '{}' (0x{:08X}) still has no visible body",
+                actor->GetName(), actor->GetFormID());
+            return false;
+        }
+        spdlog::info("OutfitLockManager - '{}' (0x{:08X}) has no visible body, building it anew",
+            actor->GetName(), actor->GetFormID());
+        PapyrusBridge::CallMethod(actor, RE::FormType::ActorCharacter, "Actor", "QueueNiNodeUpdate",
+            RE::MakeFunctionArguments());
+        return true;
+    }
+
+    void LookAtBodyLater(RE::FormID actorID, int looksLeft)
+    {
+        PapyrusBridge::RunAfterMs(kBodyLookMs, [actorID, looksLeft]() {
+            auto* actor = RE::TESForm::LookupByID<RE::Actor>(actorID);
+            const bool paused = RE::UI::GetSingleton()->GameIsPaused();
+            if (actor && (paused || RebuildMissingBody(actor, looksLeft))) {
+                LookAtBodyLater(actorID, paused ? looksLeft : looksLeft - 1);
+                return;
+            }
+            std::lock_guard<std::mutex> lock(g_bodyLooksMutex);
+            g_bodyLooks.erase(actorID);
+        });
+    }
+
+    void CheckBody(RE::Actor* actor)
+    {
+        if (actor->IsPlayerRef()) return;
+        {
+            std::lock_guard<std::mutex> lock(g_bodyLooksMutex);
+            if (!g_bodyLooks.insert(actor->GetFormID()).second) return;
+        }
+        LookAtBodyLater(actor->GetFormID(), kBodyLooks);
     }
 }
 
@@ -1355,6 +1408,8 @@ bool OutfitLockManager::ApplyOutfit(RE::Actor* actor, const std::string& outfitN
         std::lock_guard<std::mutex> lock(m_lastApplyMutex);
         m_lastApplyMs[actor->GetFormID()] = NowMs();
     }
+
+    CheckBody(actor);
 
     spdlog::info("OutfitLockManager::ApplyOutfit - Applied {} items from outfit '{}'",
         validArmor.size(), outfitName);
