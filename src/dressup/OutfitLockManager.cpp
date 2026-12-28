@@ -88,7 +88,7 @@ namespace
         }
         looks.stiffBefore = stiff;
         if (stiff) {
-            looks.left = std::max(looks.left, 2);
+            looks.left = (std::max)(looks.left, 2);
             return;
         }
 
