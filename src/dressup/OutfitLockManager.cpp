@@ -25,40 +25,96 @@ namespace
             std::chrono::steady_clock::now().time_since_epoch()).count();
     }
 
+    // The game is still building this body in the background
+    bool IsBodyLoading(RE::Actor* actor)
+    {
+        return actor->GetReferenceRuntimeData().modelState == 1;
+    }
+
     // Clothes changed while a cell loads or time is stopped can stay off the visible body
     // for good: worn, but only a head to be seen. Then the body is built anew.
+    // A body can also come without animations: the game keeps those in the actor's AI data,
+    // and drops that without looking at a load under way. Only a full reload brings them back.
     constexpr std::int32_t kBodyLookMs = 1500;
+    constexpr std::int32_t kReloadGapMs = 100;
     constexpr int kBodyLooks = 4;
+
+    struct BodyLooks
+    {
+        int left = kBodyLooks;
+        bool stiffBefore = false;
+        bool reloaded = false;
+    };
 
     std::mutex g_bodyLooksMutex;
     std::set<RE::FormID> g_bodyLooks;
 
-    // True: look again later
-    bool RebuildMissingBody(RE::Actor* actor, int looksLeft)
+    bool HasNoAnimations(RE::Actor* actor)
     {
-        if (!actor->Is3DLoaded()) return looksLeft > 0;
+        const auto* process = actor->GetActorRuntimeData().currentProcess;
+        if (!process || !process->InHighProcess() || !process->middleHigh || actor->IsDead()) return false;
+        RE::BSTSmartPointer<RE::BSAnimationGraphManager> graphs;
+        return !actor->GetAnimationGraphManager(graphs) || !graphs;
+    }
+
+    void ReloadActor(RE::Actor* actor)
+    {
+        const RE::FormID actorID = actor->GetFormID();
+        actor->Disable();
+        PapyrusBridge::RunAfterMs(kReloadGapMs, [actorID]() {
+            auto* disabled = RE::TESForm::LookupByID<RE::Actor>(actorID);
+            if (disabled && disabled->IsDisabled()) disabled->Enable(false);
+        });
+    }
+
+    void RepairBody(RE::Actor* actor, BodyLooks& looks)
+    {
+        if (!actor->Is3DLoaded() || IsBodyLoading(actor) || actor->IsDisabled()) return;
+        if (actor->IsOnMount()) return;  // a rebuild throws riders off their place
+
+        // Twice in a row, so that nobody is caught between two states
+        const bool stiff = HasNoAnimations(actor);
+        if (stiff && looks.stiffBefore) {
+            if (looks.reloaded) {
+                spdlog::warn("OutfitLockManager - '{}' (0x{:08X}) still has no animations",
+                    actor->GetName(), actor->GetFormID());
+                return;
+            }
+            spdlog::info("OutfitLockManager - '{}' (0x{:08X}) has a body without animations, reloading them",
+                actor->GetName(), actor->GetFormID());
+            looks = { .reloaded = true };
+            ReloadActor(actor);
+            return;
+        }
+        looks.stiffBefore = stiff;
+        if (stiff) {
+            looks.left = std::max(looks.left, 2);
+            return;
+        }
+
         const auto& biped = actor->GetBiped(false);
-        if (!biped || biped->objects[RE::BIPED_OBJECTS::kBody].partClone) return false;  // bare skin counts too
-        if (actor->IsOnMount()) return false;  // a rebuild throws riders off their place
-        if (looksLeft <= 0) {
+        if (!biped || biped->objects[RE::BIPED_OBJECTS::kBody].partClone) return;  // bare skin counts too
+        if (looks.left <= 1) {
             spdlog::warn("OutfitLockManager - '{}' (0x{:08X}) still has no visible body",
                 actor->GetName(), actor->GetFormID());
-            return false;
+            return;
         }
         spdlog::info("OutfitLockManager - '{}' (0x{:08X}) has no visible body, building it anew",
             actor->GetName(), actor->GetFormID());
         PapyrusBridge::CallMethod(actor, RE::FormType::ActorCharacter, "Actor", "QueueNiNodeUpdate",
             RE::MakeFunctionArguments());
-        return true;
     }
 
-    void LookAtBodyLater(RE::FormID actorID, int looksLeft)
+    void LookAtBodyLater(RE::FormID actorID, BodyLooks looks)
     {
-        PapyrusBridge::RunAfterMs(kBodyLookMs, [actorID, looksLeft]() {
+        PapyrusBridge::RunAfterMs(kBodyLookMs, [actorID, looks]() mutable {
             auto* actor = RE::TESForm::LookupByID<RE::Actor>(actorID);
-            const bool paused = RE::UI::GetSingleton()->GameIsPaused();
-            if (actor && (paused || RebuildMissingBody(actor, looksLeft))) {
-                LookAtBodyLater(actorID, paused ? looksLeft : looksLeft - 1);
+            if (actor && !RE::UI::GetSingleton()->GameIsPaused()) {
+                RepairBody(actor, looks);
+                --looks.left;
+            }
+            if (actor && looks.left > 0) {
+                LookAtBodyLater(actorID, looks);
                 return;
             }
             std::lock_guard<std::mutex> lock(g_bodyLooksMutex);
@@ -73,7 +129,7 @@ namespace
             std::lock_guard<std::mutex> lock(g_bodyLooksMutex);
             if (!g_bodyLooks.insert(actor->GetFormID()).second) return;
         }
-        LookAtBodyLater(actor->GetFormID(), kBodyLooks);
+        LookAtBodyLater(actor->GetFormID(), {});
     }
 }
 
@@ -466,6 +522,14 @@ bool OutfitLockManager::ScheduleReapply(RE::FormID actorID, const char* actorNam
 
 void OutfitLockManager::RunPendingReapply(RE::FormID actorID)
 {
+    // Not into a half-loaded body. The pending flag and its window stay as they are.
+    if (auto* loading = RE::TESForm::LookupByID<RE::Actor>(actorID); loading && IsBodyLoading(loading)) {
+        PapyrusBridge::RunAfterMs(kBodyLookMs, [actorID]() {
+            GetSingleton()->RunPendingReapply(actorID);
+        });
+        return;
+    }
+
     // Clear the coalescing flag first, whatever happens below: leaving it set would mean
     // this actor never schedules another reapply for the rest of the session. The window
     // closes with it - it is evidence about the burst that has just finished, and the next
@@ -2384,6 +2448,10 @@ void OutfitLockManager::ApplyLockedOutfitsInLocation(RE::BGSLocation* location)
         }
         if (throttled) {
             ScheduleReapply(actorID, actor->GetName(), "changed location while we were slowed down");
+            continue;
+        }
+        if (IsBodyLoading(actor)) {
+            ScheduleReapply(actorID, actor->GetName(), "is still loading");
             continue;
         }
 
