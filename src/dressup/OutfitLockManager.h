@@ -87,7 +87,8 @@ struct OutfitKeyHash
 };
 
 class OutfitLockManager : public RE::BSTEventSink<RE::TESEquipEvent>,
-                          public RE::BSTEventSink<RE::TESActorLocationChangeEvent>
+                          public RE::BSTEventSink<RE::TESActorLocationChangeEvent>,
+                          public RE::BSTEventSink<RE::TESObjectLoadedEvent>
 {
 public:
     // v4: FormKey strings for armor items
@@ -119,6 +120,12 @@ public:
     RE::BSEventNotifyControl ProcessEvent(
         const RE::TESActorLocationChangeEvent* a_event,
         RE::BSTEventSource<RE::TESActorLocationChangeEvent>* a_eventSource) override;
+
+    // BSTEventSink<TESObjectLoadedEvent> interface: checks a locked NPC whose body appears
+    // after the player's own arrival, e.g. a follower another mod brings along later
+    RE::BSEventNotifyControl ProcessEvent(
+        const RE::TESObjectLoadedEvent* a_event,
+        RE::BSTEventSource<RE::TESObjectLoadedEvent>* a_eventSource) override;
 
     // === Outfit Management ===
 
@@ -497,8 +504,10 @@ private:
     // discovers the fight has ended always eventually happens.
     bool ScheduleReapply(RE::FormID actorID, const char* actorName, const char* reason);
 
-    // Fires on the main thread once that delay is up.
-    void RunPendingReapply(RE::FormID actorID);
+    // Fires on the main thread once that delay is up. Waits again while there is no body to
+    // dress, up to kMaxBodyWaits times; after that TESObjectLoadedEvent starts a new check.
+    static constexpr int kMaxBodyWaits = 20;
+    void RunPendingReapply(RE::FormID actorID, int bodyWaits = 0);
 
     // Fold one attempt into this actor's pressure and set the earliest the next may run.
     // Charged whether or not the actor had actually diverged: an attempt that found nothing
@@ -559,6 +568,10 @@ private:
         // More equips than the cap. Never an undress - a burst that big is some other mod
         // dressing the NPC, and we have no idea what half of it was.
         bool equipOverflow = false;
+
+        // Their body only appeared during the window. The engine re-dresses and loses items
+        // then, so nothing seen in it is an undress or redress to accept.
+        bool arrived = false;
     };
 
     // How many equips one window keeps before it gives up and calls the burst a dress.

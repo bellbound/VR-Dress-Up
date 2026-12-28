@@ -153,7 +153,8 @@ void OutfitLockManager::Initialize()
     if (!m_cellEventRegistered && sourceHolder) {
         sourceHolder->AddEventSink<RE::TESActorLocationChangeEvent>(this);
         m_cellEventRegistered = true;
-        spdlog::info("OutfitLockManager::Initialize - Registered for TESActorLocationChangeEvent");
+        sourceHolder->AddEventSink<RE::TESObjectLoadedEvent>(this);
+        spdlog::info("OutfitLockManager::Initialize - Registered for TESActorLocationChangeEvent and TESObjectLoadedEvent");
     }
 }
 
@@ -520,14 +521,28 @@ bool OutfitLockManager::ScheduleReapply(RE::FormID actorID, const char* actorNam
     return true;
 }
 
-void OutfitLockManager::RunPendingReapply(RE::FormID actorID)
+void OutfitLockManager::RunPendingReapply(RE::FormID actorID, int bodyWaits)
 {
-    // Not into a half-loaded body. The pending flag and its window stay as they are.
-    if (auto* loading = RE::TESForm::LookupByID<RE::Actor>(actorID); loading && IsBodyLoading(loading)) {
-        PapyrusBridge::RunAfterMs(kBodyLookMs, [actorID]() {
-            GetSingleton()->RunPendingReapply(actorID);
-        });
-        return;
+    // Not into a missing or half-loaded body. The pending flag and its window stay as they are.
+    if (auto* waiting = RE::TESForm::LookupByID<RE::Actor>(actorID)) {
+        const bool noBody = !IsBodyLoading(waiting) && !waiting->Is3DLoaded();
+        if (IsBodyLoading(waiting) || (noBody && bodyWaits < kMaxBodyWaits)) {
+            {
+                std::lock_guard<std::mutex> lock(m_reapplyMutex);
+                const auto it = m_reapply.find(actorID);
+                if (it == m_reapply.end()) return;  // reverted out from under us
+                if (noBody) it->second.window.arrived = true;
+            }
+            const int waits = noBody ? bodyWaits + 1 : bodyWaits;
+            PapyrusBridge::RunAfterMs(kBodyLookMs, [actorID, waits]() {
+                GetSingleton()->RunPendingReapply(actorID, waits);
+            });
+            return;
+        }
+        if (noBody) {
+            spdlog::info("OutfitLockManager - '{}' (0x{:08X}) is not here; checking their outfit "
+                "when they appear", waiting->GetName(), actorID);
+        }
     }
 
     // Clear the coalescing flag first, whatever happens below: leaving it set would mean
@@ -673,7 +688,7 @@ namespace
 
 bool OutfitLockManager::TryAcceptExternalDressChange(RE::Actor* actor, const DressWindow& window)
 {
-    if (!actor || actor->IsPlayerRef()) {
+    if (!actor || actor->IsPlayerRef() || window.arrived) {
         return false;
     }
 
@@ -903,6 +918,30 @@ RE::BSEventNotifyControl OutfitLockManager::ProcessEvent(
     // Apply locked outfits to NPCs in the new location
     ApplyLockedOutfitsInLocation(a_event->newLoc);
 
+    return RE::BSEventNotifyControl::kContinue;
+}
+
+RE::BSEventNotifyControl OutfitLockManager::ProcessEvent(
+    const RE::TESObjectLoadedEvent* a_event,
+    RE::BSTEventSource<RE::TESObjectLoadedEvent>*)
+{
+    // Fires for every object in a loading cell, so cheapest test first
+    if (!a_event || !a_event->loaded || m_lockedCount.load(std::memory_order_relaxed) == 0) {
+        return RE::BSEventNotifyControl::kContinue;
+    }
+
+    const RE::FormID actorID = a_event->formID;
+    auto* actor = RE::TESForm::LookupByID<RE::Actor>(actorID);
+    if (!actor || actor->IsPlayerRef() || actor->IsDead() || !IsLocked(actor)) {
+        return RE::BSEventNotifyControl::kContinue;
+    }
+
+    ScheduleReapply(actorID, actor->GetName(), "has just appeared");
+
+    std::lock_guard<std::mutex> lock(m_reapplyMutex);
+    if (const auto it = m_reapply.find(actorID); it != m_reapply.end() && it->second.pending) {
+        it->second.window.arrived = true;
+    }
     return RE::BSEventNotifyControl::kContinue;
 }
 
