@@ -33,21 +33,21 @@ Whatever you put on them stays on them.[/b][/quote]
 [size=4]One button cycles armour off, everything off, and dressed again. It follows the inventory toggle, so it works on you as well - your own gear off and back on without a trip through the pause menu.[/size]
 
 [color=#ffe599][size=4][b]◈ It Plays Fair With Other Mods[/b][/size][/color]
-[size=4]Dressing an NPC hands the outfit over to SPID properly, so SPID stops re-dressing that NPC instead of fighting you over them. SeverActions is told to leave them alone for as long as DressUp holds their look. And if some other mod turns out to be re-dressing an NPC as fast as this one does, DressUp notices the tug-of-war, stands down on its own and writes the reason to the log, rather than trading equips with it forever.[/size]
+[size=4]Dressing an NPC hands the outfit over to SPID properly, so SPID stops re-dressing that NPC instead of fighting you over them. SeverActions is told to leave them alone for as long as DressUp holds their look. And if some other mod turns out to be re-dressing an NPC as fast as this one does, DressUp notices the tug-of-war, slows down on its own and writes the reason to the log, rather than trading equips with it nonstop. A mod that undresses an NPC for a scene gets its way, and Re-dress puts the clothes back.[/size]
 
 
 [center][color=#ffd966][size=5][b]REQUIREMENTS[/b][/size][/color][/center]
 
-[left][size=4][url=https://www.nexusmods.com/skyrimspecialedition/mods/169497]◈ 3DUI[/url][/size][/left]
+[left][size=4][url=https://www.nexusmods.com/skyrimspecialedition/mods/169497]◈ 3DUI[/url] - 0.10.13 or newer.[/size][/left]
 [left][size=4][url=https://www.nexusmods.com/skyrimspecialedition/mods/43930]◈ HIGGS[/url] - this is how you grab the NPC.[/size][/left]
 [left][size=4][url=https://www.nexusmods.com/skyrimspecialedition/mods/27782]◈ Skyrim VR Tools[/url][/size][/left]
-[left][size=4][url=https://www.nexusmods.com/skyrimspecialedition/mods/58101]◈ Address Library for Skyrim VR[/url][/size][/left]
+[left][size=4][url=https://www.nexusmods.com/skyrimspecialedition/mods/58101]◈ Address Library for Skyrim VR[/url] - 0.250 or newer.[/size][/left]
 [left][size=4][url=https://www.nexusmods.com/skyrimspecialedition/mods/106712]◈ Skyrim VR ESL Support[/url][/size][/left]
 [left][/left]
 [left][size=4][url=https://www.nexusmods.com/skyrimspecialedition/mods/59818]◈ A crashlogger[/url] - not required, but you should have one anyway.[/size][/left]
 
 [color=#ffe599][size=4][b]Safety & Compatibility[/b][/size][/color]
-[size=4]This is an SKSE mod, so it can be installed or uninstalled at any point in a playthrough. It works with any armour or weapon mod - the more you have, the more there is to browse. There are no known incompatibilities; SPID and SeverActions are handled explicitly, see above.[/size]
+[size=4]It can be installed at any point in a playthrough. Before you uninstall it, pick NPC Default for the NPCs you dressed: what they wear by default is a record of this mod until then. It works with any armour or weapon mod - the more you have, the more there is to browse. There are no known incompatibilities; SPID and SeverActions are handled explicitly, see above.[/size]
 
 [color=#ffe599][size=4][b]Limitations[/b][/size][/color]
 [size=4]◈ Humanoid NPCs only. Children, creatures and the dead are left alone.
@@ -71,7 +71,10 @@ Whatever you put on them stays on them.[/b][/quote]
 [b]bReapplyOnExternalChange[/b] - put an NPC's look back whenever something else changes it, rather than only on a location change or a load.
 [b]iReapplyDelayMs[/b] - how long to wait first, so one outfit swap collapses into one reapply instead of a dozen.
 [b]iReapplyBurstAllowance[/b] and [b]iReapplySustainedIntervalSec[/b] - how many reapplies may happen back-to-back, and the sustained rate that matters after that.
-[b]iReapplyBackoffSec[/b] - how long to stand down once a tug-of-war is detected.
+[b]iReapplyMaxIntervalSec[/b] - the longest wait between two tries once a tug-of-war is detected.
+
+[b]bAllowUndress[/b] - let another mod undress an NPC you dressed instead of putting the clothes straight back.
+[b]iUndressWindowMs[/b] - how long to watch a change before deciding whether it was an undress.
 
 [b]sLogLevel[/b] - how much goes into [i]Documents\My Games\Skyrim VR\SKSE\DressUpVR.log[/i]: [i]error[/i], [i]warn[/i], [i]info[/i] (default), [i]debug[/i], [i]trace[/i] or [i]off[/i]. The default records every decision the mod makes about an NPC and is what to send with a bug report. Raise it to [i]debug[/i] for one line per item, or [i]trace[/i] for controller input as well - trace grows very quickly and is only worth it for input problems.[/size][/spoiler]
 
@@ -82,16 +85,16 @@ Whatever you put on them stays on them.[/b][/quote]
 [center][color=#ffd966][size=5][b]F.A.Q[/b][/size][/color][/center]
 
 [color=#ffe599][size=4][b]The NPC I dressed went back to their old outfit.[/b][/size][/color]
-[size=4]Check the log for OUTFIT TUG-OF-WAR - it names the NPC. That means another mod is re-dressing them as fast as DressUp is, and DressUp has stood down rather than fight it. Otherwise, make sure bUseOutfitBackend is on. Picking NPC Default in the Outfits row is the one thing that hands them back on purpose.[/size]
+[size=4]Check the log for OUTFIT TUG-OF-WAR - it names the NPC. That means another mod is re-dressing them as fast as DressUp is, and DressUp now only tries about once a minute. Otherwise, make sure bUseOutfitBackend is on. Picking NPC Default in the Outfits row is the one thing that hands them back on purpose.[/size]
 
 [color=#ffe599][size=4][b]I dressed one bandit and nothing stuck.[/b][/size][/color]
-[size=4]Outfits are stored on the base NPC record, and generic NPCs share theirs between copies. By default those are skipped, so you don't dress a whole camp at once. Set bOutfitBackendUniqueOnly=0 if that is what you actually want.[/size]
+[size=4]Outfits are stored on the base NPC record, and generic NPCs share theirs between copies. By default DressUp leaves that record alone, so you don't dress a whole camp at once, and SPID may dress them again. Set bOutfitBackendUniqueOnly=0 if that is what you actually want.[/size]
 
 [color=#ffe599][size=4][b]The Gallery is empty, or still loading.[/b][/size][/color]
 [size=4]The first open scans every armour record in your load order in the background. Give it a moment; after that it is instant.[/size]
 
 [color=#ffe599][size=4][b]Can I uninstall mid-playthrough?[/b][/size][/color]
-[size=4]Yes. It's an SKSE mod. NPCs keep whatever they happen to be wearing.[/size]
+[size=4]Yes, but press NPC Default in the Outfits row of everybody you dressed first. Until then their default outfit is a record of this mod, and without it they may turn up undressed.[/size]
 
 [color=#ffe599][size=4][b]Can I use it on myself?[/b][/size][/color]
 [size=4]The undress and re-dress button follows the inventory toggle, so yes for getting your own gear off and back on. The wheel itself is aimed at NPCs.[/size]

@@ -327,9 +327,15 @@ bool KeywordCategoryManager::LoadDefinitions()
         }
 
         for (const auto& node : *list) {
-            KeywordCategoryDef def;
-            if (ParseCategory(node, fileName, def)) {
-                m_defs.push_back(std::move(def));
+            // A field of the wrong type ("priority": "50") throws. Players write these files.
+            try {
+                KeywordCategoryDef def;
+                if (ParseCategory(node, fileName, def)) {
+                    m_defs.push_back(std::move(def));
+                }
+            } catch (const std::exception& e) {
+                spdlog::error("KeywordCategoryManager: '{}' has a category with a wrong value, skipped: {}",
+                    fileName, e.what());
             }
         }
     }

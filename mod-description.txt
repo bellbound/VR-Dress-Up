@@ -18,18 +18,20 @@ Core Features
   ✦ Save several outfits per NPC - empty hands included - and switch between them with one press
   ✦ Whatever you put on an NPC stays on across location changes and saves
   ✦ Dressed NPCs are re-dressed automatically if another mod undresses them, and DressUp
-    stands down on its own if that other mod turns out to be fighting back
+    slows down on its own if that other mod turns out to be fighting back
   ✦ Quick undress button with partial and full options
   ✦ NPC Default hands them back to the game's own outfit at any time
 
 Requirements
+3DUI 0.10.13 or newer
 HIGGS
-VR Address Library
 Skyrim VR Tools
+VR Address Library 0.250 or newer
+Skyrim VR ESL Support
 
 Compatibility
 Should be compatible with most mods. Works with any armor or weapon mod.
-Since this is an SKSE mod, it is entirely safe to uninstall at any point.
+Before uninstalling, pick NPC Default for the NPCs you dressed.
 
 Limitations
  ✦ Only works on humanoid NPCs. Children, creatures and dead NPCs are protected

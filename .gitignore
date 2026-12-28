@@ -39,3 +39,6 @@ assets/icons/dds/backdrop-light*.dds
 assets/icons/dds/backdrop-sm.dds
 assets/icons/pngs/backdrop-light.png
 assets/icons/pngs/backdrop-sm.png
+
+# Personal editor settings
+.claude/

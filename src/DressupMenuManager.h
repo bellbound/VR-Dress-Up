@@ -99,16 +99,22 @@ public:
         m_api = P3DUI::GetInterface001();
         if (!m_api) {
             spdlog::error("DressupMenuManager::Initialize - Failed to get 3D UI interface");
+            m_startupProblem = "DressUp VR: Requirement 3DUI is missing, disabling mod functionality";
             return false;
         }
 
-        // Check for interface version compatibility
-        uint32_t interfaceVersion = m_api->GetInterfaceVersion();
-        if (interfaceVersion > P3DUI::P3DUI_INTERFACE_VERSION) {
+        // An older 3DUI lacks functions the wheel calls. A newer patch only adds to it.
+        const uint32_t interfaceVersion = m_api->GetInterfaceVersion();
+        if (interfaceVersion < P3DUI::P3DUI_INTERFACE_VERSION) {
+            spdlog::error("DressupMenuManager::Initialize - 3DUI interface version {} is older than the required {}",
+                interfaceVersion, P3DUI::P3DUI_INTERFACE_VERSION);
+            m_startupProblem = "DressUp VR: 3DUI is too old, please update it to 0.10.13 or newer";
+            return false;
+        }
+        if (interfaceVersion / 10000 != P3DUI::P3DUI_INTERFACE_VERSION / 10000) {
             spdlog::warn("DressupMenuManager::Initialize - 3DUI interface version {} is newer than expected version {}",
                 interfaceVersion, P3DUI::P3DUI_INTERFACE_VERSION);
-            RE::SendHUDMessage::ShowHUDMessage("[Dress Up VR] Incompatible 3DUI Version detected");
-            RE::SendHUDMessage::ShowHUDMessage("[Dress Up VR] Please update Dress Up VR to the latest version");
+            m_startupProblem = "DressUp VR: made for an older 3DUI, please update Dress Up VR";
         }
 
         // The wheel is painted from what the actor has on, and half of that arrives after
@@ -120,6 +126,10 @@ public:
         m_initialized = true;
         return true;
     }
+
+    bool IsInitialized() const { return m_initialized; }
+    // What the player has to be told about 3DUI once a game is running, or null
+    const char* GetStartupProblem() const { return m_startupProblem; }
 
     // One-time setup (called lazily on first ShowDressUpMenu)
     bool SetupDressUpMenu()
@@ -2227,9 +2237,16 @@ private:
 
 public:
 
-    void CloseMenu(bool cancelled = false)
+    // Another save is about to load: let go of the actor, who may not survive it. 3DUI has
+    // hidden the menu by now, so CloseMenu's own check would skip the cleanup.
+    void OnPreLoadGame()
     {
-        if (!m_root || !m_root->IsVisible()) {
+        if (GetCurrentTargetActor()) CloseMenu(true, true);
+    }
+
+    void CloseMenu(bool cancelled = false, bool evenIfHidden = false)
+    {
+        if (!m_root || (!evenIfHidden && !m_root->IsVisible())) {
             return;
         }
 
@@ -2507,6 +2524,7 @@ private:
     P3DUI::Element* m_redoButton = nullptr;
 
     bool m_initialized = false;
+    const char* m_startupProblem = nullptr;
     bool m_isLeftHand = false;
     bool m_initialPlacementComplete = false;  // Prevents repositioning after initial placement
     std::vector<DressupInventoryItem> m_currentItemList;

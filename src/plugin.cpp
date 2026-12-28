@@ -19,9 +19,28 @@
 #include "dressup/ArmorModManager.h"
 #include "InventoryManager.h"
 
-// Flag to track if 3DUI is missing (set at DataLoaded, used for deferred notification)
-static bool g_3DUIMissing = false;
-static bool g_3DUIMissingNotificationShown = false;
+// Tells the player, once per session and with a game running, which requirement is missing.
+static void NotifyStartupProblems()
+{
+	static bool shown = false;
+	if (shown) return;
+	shown = true;
+
+	const auto notify = [](const char* text) {
+		RE::SendHUDMessage::ShowHUDMessage(text);
+		spdlog::warn("Displayed user notification: {}", text);
+	};
+
+	if (InputManager::GetSingleton()->IsSkyrimVRToolsMissing()) {
+		notify("DressUp VR: SkyrimVRTools not found - VR interactions disabled");
+	}
+	if (!g_higgsInterface) {
+		notify("DressUp VR: HIGGS not found - the menu cannot be opened");
+	}
+	if (const char* problem = DressupMenuManager::GetSingleton()->GetStartupProblem()) {
+		notify(problem);
+	}
+}
 
 // Combined serialization callbacks for all managers
 namespace SerializationCallbacks
@@ -129,15 +148,16 @@ void MessageHandler(SKSE::MessagingInterface::Message* a_msg)
 		if (DressupMenuManager::GetSingleton()->Initialize()) {
 			spdlog::info("DressupMenuManager initialized successfully");
 		} else {
-			spdlog::warn("Failed to initialize DressupMenuManager - 3DUI.dll may not be installed");
-			g_3DUIMissing = true;
+			spdlog::warn("Failed to initialize DressupMenuManager - 3DUI is missing or too old");
 		}
 
 		// Initialize InputManager (needs OpenVR hook API)
 		InputManager::GetSingleton()->Initialize();
 
-		// Initialize InputDispatcher (registers button callbacks)
-		InputDispatcher::GetSingleton()->Initialize();
+		// Without a usable 3DUI there is no menu to offer
+		if (DressupMenuManager::GetSingleton()->IsInitialized()) {
+			InputDispatcher::GetSingleton()->Initialize();
+		}
 
 		// Outfit backend: detect SeverActions first, then resolve the outfit pool
 		SeverActionsCompat::Initialize();
@@ -158,6 +178,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* a_msg)
 
 	case SKSE::MessagingInterface::kPreLoadGame:
 		spdlog::info("PreLoadGame");
+		DressupMenuManager::GetSingleton()->OnPreLoadGame();
 		break;
 
 	case SKSE::MessagingInterface::kPostLoadGame:
@@ -172,18 +193,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* a_msg)
 		// ...and look at anyone whose hands are meant to stay empty
 		WeaponLockManager::GetSingleton()->Sweep();
 
-		// Notify user if VR interactivity is unavailable due to missing dependency
-		if (InputManager::GetSingleton()->IsSkyrimVRToolsMissing()) {
-			RE::SendHUDMessage::ShowHUDMessage("DressUp VR: SkyrimVRTools not found - VR interactions disabled");
-			spdlog::warn("Displayed user notification: SkyrimVRTools missing");
-		}
-
-		// Notify user if 3DUI is missing (deferred from DataLoaded, only show once per session)
-		if (g_3DUIMissing && !g_3DUIMissingNotificationShown) {
-			RE::SendHUDMessage::ShowHUDMessage("DressUp VR: Requirement 3DUI is missing, disabling mod functionality");
-			spdlog::warn("Displayed user notification: 3DUI missing");
-			g_3DUIMissingNotificationShown = true;
-		}
+		NotifyStartupProblems();
 		break;
 
 	case SKSE::MessagingInterface::kNewGame:
@@ -194,18 +204,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* a_msg)
 		// Initialize WeaponLockManager (keeps hands empty for NPCs the player disarmed)
 		WeaponLockManager::GetSingleton()->Initialize();
 
-		// Notify user if VR interactivity is unavailable due to missing dependency
-		if (InputManager::GetSingleton()->IsSkyrimVRToolsMissing()) {
-			RE::SendHUDMessage::ShowHUDMessage("DressUp VR: SkyrimVRTools not found - VR interactions disabled");
-			spdlog::warn("Displayed user notification: SkyrimVRTools missing");
-		}
-
-		// Notify user if 3DUI is missing (deferred from DataLoaded, only show once per session)
-		if (g_3DUIMissing && !g_3DUIMissingNotificationShown) {
-			RE::SendHUDMessage::ShowHUDMessage("DressUp VR: Requirement 3DUI is missing, disabling mod functionality");
-			spdlog::warn("Displayed user notification: 3DUI missing");
-			g_3DUIMissingNotificationShown = true;
-		}
+		NotifyStartupProblems();
 		break;
 	}
 }
